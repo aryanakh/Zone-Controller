@@ -1,5 +1,5 @@
 blueprint:
-  name: AryaNakh's Zone Controller - Room Zone (v0.3)
+  name: AryaNakh's Zone Controller - Room Zone (v0.5)
   author: AryaNakh
   description: >
     Per-room damper control for a ducted HVAC zoning system. Instantiate once per
