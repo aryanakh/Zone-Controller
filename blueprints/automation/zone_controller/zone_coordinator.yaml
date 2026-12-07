@@ -498,7 +498,10 @@ blueprint:
               mode: box
         setpoint_floor:
           name: Setpoint floor (°)
-          description: The lowest target the coordinator will command (clamp).
+          description: >
+            The lowest target the coordinator will ever command - the outer limit.
+            Normally the tighter day / night limits under "Setpoint Limits" apply;
+            this one applies on its own only while an approved exception is active.
           default: 60
           selector:
             number:
@@ -509,7 +512,10 @@ blueprint:
               mode: box
         setpoint_ceiling:
           name: Setpoint ceiling (°)
-          description: The highest target the coordinator will command (clamp).
+          description: >
+            The highest target the coordinator will ever command - the outer limit.
+            Normally the tighter day / night limits under "Setpoint Limits" apply;
+            this one applies on its own only while an approved exception is active.
           default: 85
           selector:
             number:
@@ -572,6 +578,175 @@ blueprint:
               filter:
                 - domain: input_datetime
 
+    limits_section:
+      name: Setpoint Limits (safety backstop)
+      icon: mdi:thermometer-alert
+      collapsed: true
+      input:
+        day_heat_ceiling:
+          name: Day - highest heating target (°)
+          description: >
+            During the day the coordinator never asks the thermostat to heat
+            above this. Because the thermostat senses the hallway, this is the
+            backstop that stops a runaway (e.g. a room sensor that stopped
+            reporting) once the hallway gets this warm. Day = outside the night
+            window and with the night/sleep toggle off (see Home / Away). The
+            "Setpoint ceiling" in Force-Run is the outer limit, used only while
+            an approved exception (below) is active.
+          default: 74
+          selector:
+            number:
+              min: 60
+              max: 90
+              step: 0.5
+              unit_of_measurement: "°"
+              mode: box
+        day_cool_floor:
+          name: Day - lowest cooling target (°)
+          description: >
+            During the day the coordinator never asks the thermostat to cool
+            below this, so the unit stops once the hallway gets this cold.
+          default: 66
+          selector:
+            number:
+              min: 55
+              max: 80
+              step: 0.5
+              unit_of_measurement: "°"
+              mode: box
+        night_heat_ceiling:
+          name: Night - highest heating target (°)
+          description: >
+            The heating limit at night (night window, or night/sleep toggle on).
+            No approval prompts at night - this is a hard limit.
+          default: 76
+          selector:
+            number:
+              min: 60
+              max: 90
+              step: 0.5
+              unit_of_measurement: "°"
+              mode: box
+        night_cool_floor:
+          name: Night - lowest cooling target (°)
+          description: The cooling limit at night. Hard limit, no prompts.
+          default: 64
+          selector:
+            number:
+              min: 55
+              max: 80
+              step: 0.5
+              unit_of_measurement: "°"
+              mode: box
+        limit_room_demand:
+          name: Room that may ask to go past the day limits (demand helper)
+          description: >
+            Optional. The demand helper of the one room allowed to ask for an
+            exception - e.g. input_text.nursery_demand. When the day limit is
+            actually stopping this room (the hallway has reached the limit while
+            the room still calls), the phones below get an Allow / Deny prompt.
+            Other rooms are simply held at the limit. Leave unset for no prompts.
+          default: {}
+          selector:
+            entity:
+              filter:
+                - domain: input_text
+        limit_notify_1:
+          name: Phone 1 - notify service
+          description: >
+            The Companion app notify service, without "notify." - e.g.
+            mobile_app_aryas_iphone (Developer Tools > Actions, search "notify").
+            Leave empty to skip.
+          default: ""
+          selector:
+            text:
+        limit_person_1:
+          name: Phone 1 - only when this person is home (optional)
+          description: Only notify phone 1 while this person is home. Leave unset to always notify it.
+          default: {}
+          selector:
+            entity:
+              filter:
+                - domain: person
+        limit_notify_2:
+          name: Phone 2 - notify service
+          description: Second phone, same format as phone 1. Leave empty to skip.
+          default: ""
+          selector:
+            text:
+        limit_person_2:
+          name: Phone 2 - only when this person is home (optional)
+          description: Only notify phone 2 while this person is home. Leave unset to always notify it.
+          default: {}
+          selector:
+            entity:
+              filter:
+                - domain: person
+        limit_auto_allow_minutes:
+          name: Auto-allow after (minutes)
+          description: >
+            If nobody answers the prompt (or nobody is home to get it) within this
+            many minutes, the exception is allowed automatically. Tap Deny to stop
+            it. 0 = allow immediately.
+          default: 5
+          selector:
+            number:
+              min: 0
+              max: 120
+              step: 1
+              unit_of_measurement: min
+              mode: box
+        limit_allow_minutes:
+          name: An allowed exception lasts (minutes)
+          description: >
+            How long an allowed exception stays valid. It only applies while the
+            room is calling: when the room is satisfied the day limit is back, and
+            if it calls again within this window it's reused without a new prompt
+            (so you're asked at most once per window). The cap also bounds a run
+            on a room sensor that has stopped reporting.
+          default: 120
+          selector:
+            number:
+              min: 10
+              max: 480
+              step: 10
+              unit_of_measurement: min
+              mode: box
+        limit_deny_minutes:
+          name: After Deny, don't ask again for (minutes)
+          default: 120
+          selector:
+            number:
+              min: 10
+              max: 720
+              step: 10
+              unit_of_measurement: min
+              mode: box
+        limit_prompt_at:
+          name: Prompt-sent helper (input_datetime)
+          description: Bookkeeping for the prompt - when it was last sent. Required for prompts.
+          default: {}
+          selector:
+            entity:
+              filter:
+                - domain: input_datetime
+        limit_allowed_until:
+          name: Exception-allowed-until helper (input_datetime)
+          description: Bookkeeping - when the current exception ends. Required for prompts.
+          default: {}
+          selector:
+            entity:
+              filter:
+                - domain: input_datetime
+        limit_denied_until:
+          name: Denied-until helper (input_datetime)
+          description: Bookkeeping - until when a Deny holds. Required for prompts.
+          default: {}
+          selector:
+            entity:
+              filter:
+                - domain: input_datetime
+
 mode: restart
 max_exceeded: silent
 
@@ -623,6 +798,24 @@ variables:
   manual_grace: !input manual_grace
   last_cmd_setpoint: !input last_cmd_setpoint
   manual_until: !input manual_until
+  day_heat_ceiling: !input day_heat_ceiling
+  day_cool_floor: !input day_cool_floor
+  night_heat_ceiling: !input night_heat_ceiling
+  night_cool_floor: !input night_cool_floor
+  limit_room_demand: !input limit_room_demand
+  limit_notify_1: !input limit_notify_1
+  limit_person_1: !input limit_person_1
+  limit_notify_2: !input limit_notify_2
+  limit_person_2: !input limit_person_2
+  limit_auto_allow_minutes: !input limit_auto_allow_minutes
+  limit_allow_minutes: !input limit_allow_minutes
+  limit_deny_minutes: !input limit_deny_minutes
+  limit_prompt_at: !input limit_prompt_at
+  limit_allowed_until: !input limit_allowed_until
+  limit_denied_until: !input limit_denied_until
+  # The id of the trigger that started this run (e.g. 'limit_allow' when someone
+  # tapped Allow), so a tap takes effect in this same run.
+  trig_id: "{{ trigger.id | default('') }}"
   # --- presence ---
   home_toggle: "{{ is_state(home_occupied, 'on') }}"
   anyone_near: >
@@ -783,11 +976,41 @@ variables:
   sp_step: >
     {% set s = state_attr(main_climate, 'target_temp_step') | float(0) %}
     {{ s if s > 0 else 1 }}
+  # --- setpoint limits (safety backstop) ---
+  # The room allowed to ask for an exception, and the direction it's calling.
+  limit_room_dir: "{{ states(limit_room_demand) if limit_room_demand is string else 'none' }}"
+  limit_room_name: >-
+    {{ (state_attr(limit_room_demand, 'friendly_name') or 'room') | lower | replace(' demand', '')
+       if limit_room_demand is string else 'room' }}
+  # Prompts need the room and all three bookkeeping helpers.
+  limit_prompts_ok: >
+    {{ limit_room_demand is string and limit_prompt_at is string
+       and limit_allowed_until is string and limit_denied_until is string }}
+  limit_prompt_ts: "{{ as_timestamp(states(limit_prompt_at), 0) if limit_prompt_at is string else 0 }}"
+  limit_allowed_ts: "{{ as_timestamp(states(limit_allowed_until), 0) if limit_allowed_until is string else 0 }}"
+  limit_denied_ts: "{{ as_timestamp(states(limit_denied_until), 0) if limit_denied_until is string else 0 }}"
+  # An exception is active from an Allow tap (this run) or an unexpired allowance,
+  # and only while the room is calling: once it's satisfied the day limit is back,
+  # and a new heat/cool cycle within the window reuses it without asking again.
+  limit_allowed_raw: "{{ trig_id == 'limit_allow' or now_ts < limit_allowed_ts }}"
+  limit_allowed: "{{ limit_prompts_ok and limit_allowed_raw and limit_room_dir in ['heat', 'cool'] }}"
+  limit_denied: "{{ limit_prompts_ok and (trig_id == 'limit_deny' or now_ts < limit_denied_ts) }}"
+  # A prompt is "open" for an hour after it's sent, until answered or cleared.
+  limit_prompt_open: "{{ limit_prompts_ok and limit_prompt_ts > 0 and (now_ts - limit_prompt_ts) < 3600 }}"
+  # Limits in effect: night limits at night (no exceptions); by day the day limits,
+  # or only the outer floor/ceiling while an exception is allowed.
+  lim_floor: >
+    {{ night_cool_floor if is_night else (setpoint_floor if limit_allowed else day_cool_floor) }}
+  lim_ceiling: >
+    {{ night_heat_ceiling if is_night else (setpoint_ceiling if limit_allowed else day_heat_ceiling) }}
   # Never command below/above what the thermostat itself accepts - a value it
   # clamps to its own min/max would read back different from what we recorded and
-  # look like a manual edit. Combine our floor/ceiling with the unit's min/max.
-  sp_lo: "{{ [setpoint_floor, state_attr(main_climate, 'min_temp') | float(setpoint_floor)] | max }}"
-  sp_hi: "{{ [setpoint_ceiling, state_attr(main_climate, 'max_temp') | float(setpoint_ceiling)] | min }}"
+  # look like a manual edit. Combine the outer floor/ceiling, the day/night limit
+  # and the unit's own min/max.
+  sp_lo: >
+    {{ [setpoint_floor, lim_floor, state_attr(main_climate, 'min_temp') | float(setpoint_floor)] | max }}
+  sp_hi: >
+    {{ [setpoint_ceiling, lim_ceiling, state_attr(main_climate, 'max_temp') | float(setpoint_ceiling)] | min }}
   # Desired forcing target: push a few degrees past the sensed temperature so the
   # unit runs, clamped to the reachable range, then rounded to the thermostat step.
   desired_sp_raw: >
@@ -823,6 +1046,46 @@ variables:
   manage_now: >
     {{ manage_setpoint and unit_should_run and not manual_hard
        and sensed_valid }}
+  # Is the DAY limit actually stopping the prompt room right now? The room is
+  # calling in the direction the unit is running, and the hallway (what the
+  # thermostat senses) has reached the limit, so the clamped target can no longer
+  # make the unit run for it. (Being near the limit isn't enough - the unit still
+  # runs until the hallway gets there.)
+  limit_blocked: >
+    {{ limit_prompts_ok and not is_night and manage_now and not limit_allowed
+       and winner_dir in ['heat', 'cool'] and limit_room_dir == winner_dir
+       and ((winner_dir == 'heat' and sensed >= day_heat_ceiling - 0.5)
+            or (winner_dir == 'cool' and sensed <= day_cool_floor + 0.5)) }}
+  # Ask (send the prompt) when blocked, not denied, and no prompt is open yet.
+  limit_should_ask: "{{ limit_blocked and not limit_denied and not limit_prompt_open }}"
+  # Auto-allow once a prompt has been open this long without an answer.
+  limit_should_auto_allow: >
+    {{ limit_blocked and not limit_denied and limit_prompt_open
+       and (now_ts - limit_prompt_ts) >= (limit_auto_allow_minutes | float(0)) * 60 }}
+  # A prompt is still open but the block went away (or it was answered) -> clear it.
+  limit_should_clear_prompt: >
+    {{ limit_prompt_open and (not limit_blocked or limit_denied or trig_id == 'limit_allow') }}
+  # Phones to notify: each configured phone whose person is home (or has no person).
+  limit_notify_targets: >
+    {% set ns = namespace(t=[]) %}
+    {% for svc, per in [(limit_notify_1, limit_person_1), (limit_notify_2, limit_person_2)] %}
+      {% if svc is string and svc | trim != '' and (per is not string or is_state(per, 'home')) %}
+        {% set ns.t = ns.t + [svc | trim | replace('notify.', '')] %}
+      {% endif %}
+    {% endfor %}
+    {{ ns.t }}
+  # Every configured phone (for clearing the prompt off both, home or not).
+  limit_all_phones: >
+    {{ [limit_notify_1, limit_notify_2] | select('string') | map('trim') | reject('eq', '')
+       | map('replace', 'notify.', '') | list }}
+  limit_dir_word: "{{ 'heat' if winner_dir == 'heat' else 'cooling' }}"
+  limit_day_value: "{{ day_heat_ceiling if winner_dir == 'heat' else day_cool_floor }}"
+  limit_prompt_title: "{{ limit_room_name | capitalize }} needs more {{ limit_dir_word }}"
+  limit_prompt_message: >-
+    The hallway is at {{ sensed | round(1) }}°, the daytime limit of {{ limit_day_value }}°, so the
+    {{ limit_room_name }} can't get more {{ limit_dir_word }}. Allow going past the limit whenever it
+    needs it for the next {{ limit_allow_minutes | int }} min? Allows automatically in
+    {{ limit_auto_allow_minutes | int }} min unless you tap Deny.
   # --- status / decision summary (for the optional status_helper) ---
   # A short, plain-English line saying what the unit is doing and why, e.g.
   #   "Cooling the nursery and master bedroom · thermostat at 68° (hallway 70°) to keep it running · night"
@@ -872,6 +1135,15 @@ variables:
     {%- elif manage_now and grace_active -%}leaving your thermostat change alone for now
     {%- elif manage_now -%}thermostat at {{ desired_sp | round(0) | int }}° (hallway {{ sensed | round(0) | int }}°) to keep it running
     {%- endif -%}
+  # Setpoint-limit note: held at the daytime limit (asking / denied) or lifted.
+  limit_wait_left: >
+    {{ [((limit_auto_allow_minutes | float(0)) - ((now_ts - limit_prompt_ts) / 60 if limit_prompt_open else 0))
+        | round(0, 'ceil') | int, 0] | max }}
+  status_limit_note: >-
+    {%- if limit_allowed and not is_night and manage_now -%}daytime limit lifted for the {{ limit_room_name }}
+    {%- elif limit_blocked and limit_denied -%}{{ limit_room_name }} held at the {{ limit_day_value }}° daytime limit (you said no)
+    {%- elif limit_blocked -%}{{ limit_room_name }} held at the {{ limit_day_value }}° daytime limit - asking, allows in {{ limit_wait_left }} min
+    {%- endif -%}
   # Only mention the house mode when it matters.
   status_mode: >-
     {%- if hm_vacation -%}vacation
@@ -886,7 +1158,7 @@ variables:
   # unchanged, so it updates only when the decision actually changes (HA tracks
   # last_changed for free - no timestamp needed in the value).
   status_msg: >-
-    {{ ([status_headline | trim] + ([status_wait_note, status_relief_note, status_sp]
+    {{ ([status_headline | trim] + ([status_wait_note, status_relief_note, status_sp, status_limit_note]
         + ([] if force_off else [status_mode])) | map('trim') | select | list) | join(' · ') }}
 
 trigger:
@@ -907,6 +1179,17 @@ trigger:
   - platform: time_pattern
     minutes: "/2"
     id: resync
+  # Allow / Deny tapped on the setpoint-limit phone prompt.
+  - platform: event
+    event_type: mobile_app_notification_action
+    event_data:
+      action: ZC_LIMIT_ALLOW
+    id: limit_allow
+  - platform: event
+    event_type: mobile_app_notification_action
+    event_data:
+      action: ZC_LIMIT_DENY
+    id: limit_deny
 
 condition: []
 
@@ -1255,3 +1538,104 @@ action:
           - service: input_boolean.turn_off
             target:
               entity_id: !input cool_relief_helper
+
+  # --- 8. Setpoint-limit exception (optional) --------------------------------
+  # Bookkeeping first, phone notifications last, so a misconfigured phone can
+  # never stop the rest of the run.
+  # 8a. Record an Allow (tap, or automatic after the wait) or a Deny.
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ limit_prompts_ok and (trig_id == 'limit_allow' or limit_should_auto_allow) }}"
+        sequence:
+          - service: input_datetime.set_datetime
+            target:
+              entity_id: !input limit_allowed_until
+            data:
+              timestamp: "{{ now_ts + (limit_allow_minutes | float(0)) * 60 }}"
+      - conditions:
+          - condition: template
+            value_template: "{{ limit_prompts_ok and trig_id == 'limit_deny' }}"
+        sequence:
+          - service: input_datetime.set_datetime
+            target:
+              entity_id: !input limit_denied_until
+            data:
+              timestamp: "{{ now_ts + (limit_deny_minutes | float(0)) * 60 }}"
+  # 8b. Open a prompt (remember when it was sent) or close it.
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ limit_should_ask }}"
+        sequence:
+          - service: input_datetime.set_datetime
+            target:
+              entity_id: !input limit_prompt_at
+            data:
+              timestamp: "{{ now_ts }}"
+      - conditions:
+          - condition: template
+            value_template: "{{ limit_should_auto_allow or limit_should_clear_prompt }}"
+        sequence:
+          - service: input_datetime.set_datetime
+            target:
+              entity_id: !input limit_prompt_at
+            data:
+              timestamp: "{{ now_ts - 86400 }}"
+  # 8c. Phone notifications (Companion app). Each phone call can fail on its own
+  # (e.g. a mistyped service name) without affecting anything else.
+  - choose:
+      # Ask, with Allow / Deny buttons.
+      - conditions:
+          - condition: template
+            value_template: "{{ limit_should_ask and limit_notify_targets | count > 0 }}"
+        sequence:
+          - repeat:
+              for_each: "{{ limit_notify_targets }}"
+              sequence:
+                - service: "notify.{{ repeat.item }}"
+                  continue_on_error: true
+                  data:
+                    title: "{{ limit_prompt_title }}"
+                    message: "{{ limit_prompt_message }}"
+                    data:
+                      tag: zc_setpoint_limit
+                      actions:
+                        - action: ZC_LIMIT_ALLOW
+                          title: Allow
+                        - action: ZC_LIMIT_DENY
+                          title: Deny
+      # No answer in time: replace the prompt with a note that it was allowed.
+      - conditions:
+          - condition: template
+            value_template: "{{ limit_should_auto_allow and limit_notify_targets | count > 0 }}"
+        sequence:
+          - repeat:
+              for_each: "{{ limit_notify_targets }}"
+              sequence:
+                - service: "notify.{{ repeat.item }}"
+                  continue_on_error: true
+                  data:
+                    title: "{{ limit_prompt_title }}"
+                    message: >-
+                      Allowed automatically (no answer in {{ limit_auto_allow_minutes | int }} min). The
+                      {{ limit_room_name }} can go past the daytime limit whenever it needs
+                      {{ limit_dir_word }} for the next {{ limit_allow_minutes | int }} min.
+                    data:
+                      tag: zc_setpoint_limit
+      # Answered, or the block went away: take the prompt off every phone.
+      - conditions:
+          - condition: template
+            value_template: >
+              {{ (trig_id in ['limit_allow', 'limit_deny'] or limit_should_clear_prompt)
+                 and limit_all_phones | count > 0 }}
+        sequence:
+          - repeat:
+              for_each: "{{ limit_all_phones }}"
+              sequence:
+                - service: "notify.{{ repeat.item }}"
+                  continue_on_error: true
+                  data:
+                    message: clear_notification
+                    data:
+                      tag: zc_setpoint_limit
