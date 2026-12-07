@@ -251,6 +251,15 @@ input_text:
     max: 255
     icon: mdi:message-text-outline
 
+  # Which direction the unit last ran and when it stopped ("heat|<unix time>"),
+  # written by the coordinator. Point its "Last-run helper" here - the heat <->
+  # cool changeover wait counts from this.
+  # (No "initial:" on purpose, so the value survives a Home Assistant restart.)
+  zc_last_run:
+    name: HVAC last run
+    max: 32
+    icon: mdi:swap-horizontal-circle
+
 # Remembers when the unit last changed direction (compressor anti-short-cycle).
 input_datetime:
   zc_last_changeover:
