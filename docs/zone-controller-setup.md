@@ -256,7 +256,13 @@ the coordinator says relief is needed.
   long server cooling cycle with every bedroom satisfied keeps the theater open
   as the only second zone all night and freezes it (a guest woke to < 62 °F).
   While the theater is held closed the server runs with only the hallway as
-  extra relief.
+  extra relief. This floor applies only while the unit is **not heating** — a
+  cold theater taking warm relief air is fine.
+- **Away Circulation Purge → Force-open heat ceiling:** **74** — while the unit is
+  **heating** and the theater is open as the relief path (e.g. the nursery
+  heating alone), it stops taking heat once it reaches 74° and re-opens at 73.5°
+  (74 minus hysteresis). Status: `Warm enough - not taking extra heat …`.
+  0 = no ceiling.
 
 > **Trade-off to know:** because the guest room yields to the master, on a night
 > when the master is pre-cooling to its sleep target for a long time the theater
@@ -296,7 +302,15 @@ Create **one** automation from the **Coordinator** blueprint:
   The **server's Cooling Ride-Along** normally provides the second zone (useful
   cooling); this theater relief only opens as a **backstop** when there still
   aren't 2 zones open (e.g. the server is already cold). Set to **1** for the
-  original behavior. Heating is unaffected.
+  original behavior.
+- Minimum open zones while heating: **2** — while heating with fewer than 2 room
+  dampers open (in practice the nursery heating alone), the theater is asked to
+  open as a second path so the furnace isn't pushing everything through one
+  small damper. The theater stops taking heat at its own heat ceiling (74°); the
+  master and server are cool-only and never open for heat. **Implications:** the
+  nursery's air is shared, so it warms somewhat more slowly and the furnace runs a
+  little longer; the theater ends up warmer than before (up to 74°). Set to **1**
+  for the old behavior (relief only when every room is closed).
 - Cooling-relief-needed output *(optional but recommended)*:
   `input_boolean.zc_cool_relief` — the coordinator turns this **on** while cooling
   with fewer than the minimum **primary** zones open. Point the server's *"Ride
@@ -552,6 +566,12 @@ satisfied. The target is clamped between the floor and ceiling.
      **on** (closed) even though `zc_theater_relief` is still on, and the status
      reads `Too cold to take extra air …`. It re-opens once the room is back
      above the floor + hysteresis.
+   - **Heating relief.** Make the nursery call for heat on its own. The
+     coordinator's status adds `too few vents open, so the theater is asked to
+     open`, `zc_theater_relief` turns **on** and the theater opens even if it's
+     cold (`Open to ease duct pressure · 64°, closes at 74°`). Once the theater
+     reaches 74° it closes (`Warm enough - not taking extra heat …`) and re-opens
+     at 73.5°. The master and server dampers stay closed throughout.
    - **Guest room mode.** Turn on `input_boolean.theater_guest_mode` and set the
      theater above its cool setpoint: `input_text.theater_demand` goes `cool`, the
      unit runs cool, and `switch.damper_theater` goes **off** (open) to serve it.

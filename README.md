@@ -276,7 +276,9 @@ Full step-by-step field values and a verification checklist are in
   the useful second zone, but **only when it's actually needed** — while enough
   higher-priority rooms are already calling, it stays closed so the full airflow
   goes to them until one reaches temperature; the theater damper is the automatic
-  last-resort backstop.
+  last-resort backstop. While **heating** with too few dampers open (the nursery
+  heating alone), the theater opens as the second path too, up to its 74 °F heat
+  ceiling; cool-only rooms are never opened for heat.
 - **Day-only yield** *(optional)* — a room can be told to yield to a
   higher-priority room only during the day. At night it keeps its damper open and
   serves as the cooling-relief zone instead — e.g. the master focuses air on the

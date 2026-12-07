@@ -1,5 +1,5 @@
 blueprint:
-  name: AryaNakh's Zone Controller - Room Zone (v0.5)
+  name: AryaNakh's Zone Controller - Room Zone (v0.6)
   author: AryaNakh
   description: >
     Per-room damper control for a ducted HVAC zoning system. Instantiate once per
@@ -375,12 +375,29 @@ blueprint:
             the floor (+ hysteresis) - so a relief valve can't be frozen when some
             other room (e.g. the server) keeps the unit cooling for hours. Example:
             sleep setpoint 69, margin 3 -> relief stops at 66. Set to 20 to
-            effectively disable. Default 3.
+            effectively disable. Default 3. Applies only while the unit is NOT
+            heating - a cold room taking warm relief air is fine.
           default: 3.0
           selector:
             number:
               min: 0.0
               max: 20.0
+              step: 0.5
+              unit_of_measurement: deg
+              mode: box
+        force_open_heat_ceiling:
+          name: Force-open heat ceiling (deg, 0 = no ceiling)
+          description: >
+            While the unit is HEATING, stop taking relief air once this room
+            reaches this temperature (it re-opens once it cools back below the
+            ceiling minus hysteresis). Keeps the relief room from being overheated
+            when it is the second airflow path for a room that's heating alone.
+            0 = no ceiling. Default 74.
+          default: 74.0
+          selector:
+            number:
+              min: 0.0
+              max: 90.0
               step: 0.5
               unit_of_measurement: deg
               mode: box
@@ -555,6 +572,7 @@ variables:
   purge_until: !input purge_until
   force_open_boolean: !input force_open_boolean
   force_open_floor_margin: !input force_open_floor_margin
+  force_open_heat_ceiling: !input force_open_heat_ceiling
   damper_switches: !input damper_switches
   active_after: !input active_after
   active_until: !input active_until
@@ -746,12 +764,25 @@ variables:
          if (damper_switches is mapping and 'entity_id' in damper_switches) else [] %}
     {{ [e] if e is string else e | list }}
   damper_open_now: "{{ damper_ids | select('is_state', 'off') | list | count > 0 }}"
+  # Is the unit delivering HEAT? (heat mode, or the heat_cool band while its own
+  # action is heating.) The cold floor only matters when it isn't - a cold room
+  # taking warm relief air is fine - and the heat ceiling only matters when it is.
+  unit_heating: >
+    {{ main_mode == 'heat'
+       or (main_mode == 'heat_cool' and state_attr(main_climate, 'hvac_action') == 'heating') }}
   relief_floor: "{{ cool_sp - force_open_floor_margin }}"
   relief_too_cold: >
-    {{ temp_valid and cool_sp_valid and (
+    {{ not unit_heating and temp_valid and cool_sp_valid and (
          temp < relief_floor
          or (not damper_open_now and temp < relief_floor + hysteresis) ) }}
-  forced_open: "{{ force_open_flag and not relief_too_cold }}"
+  # Heat ceiling: while heating, stop taking relief air at the ceiling; re-open
+  # only below ceiling - hysteresis (the damper's state is the memory).
+  relief_ceiling: "{{ force_open_heat_ceiling | float(0) }}"
+  relief_too_warm: >
+    {{ unit_heating and relief_ceiling > 0 and temp_valid and (
+         temp >= relief_ceiling
+         or (not damper_open_now and temp > relief_ceiling - hysteresis) ) }}
+  forced_open: "{{ force_open_flag and not relief_too_cold and not relief_too_warm }}"
   should_open: >
     {{ purging or forced_open or (active and not priority_served and (
          (raw_demand == 'cool' and main_mode in ['cool', 'heat_cool']) or
@@ -771,7 +802,8 @@ variables:
     {%- set target = (cool_sp if raw_demand == 'cool' else heat_sp) | round(1) -%}
     {%- if bypassed -%}Manual override - leaving this damper alone
     {%- elif purging -%}Airing out the ducts while nobody's home{% if temp_valid %} · {{ t }}°{% endif %}
-    {%- elif forced_open and not (enabled_on and active and raw_demand in ['cool', 'heat']) -%}Open to ease duct pressure{% if temp_valid %} · {{ t }}°, closes at {{ relief_floor | round(1) }}°{% endif %}
+    {%- elif forced_open and not (enabled_on and active and raw_demand in ['cool', 'heat']) -%}Open to ease duct pressure{% if temp_valid and unit_heating and relief_ceiling > 0 %} · {{ t }}°, closes at {{ relief_ceiling | round(1) }}°{% elif temp_valid and not unit_heating %} · {{ t }}°, closes at {{ relief_floor | round(1) }}°{% elif temp_valid %} · {{ t }}°{% endif %}
+    {%- elif force_open_flag and relief_too_warm and raw_demand != 'cool' -%}Warm enough - not taking extra heat · {{ t }}°, reopens at {{ (relief_ceiling - hysteresis) | round(1) }}°
     {%- elif force_open_flag and relief_too_cold and raw_demand != 'heat' -%}Too cold to take extra air · {{ t }}°, reopens at {{ (relief_floor + hysteresis) | round(1) }}°
     {%- elif not enabled_on -%}Turned off
     {%- elif not temp_valid -%}No temperature reading - keeping the damper closed

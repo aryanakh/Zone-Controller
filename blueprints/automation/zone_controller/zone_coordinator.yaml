@@ -1,5 +1,5 @@
 blueprint:
-  name: AryaNakh's Zone Controller - Coordinator (v0.5)
+  name: AryaNakh's Zone Controller - Coordinator (v0.6)
   author: AryaNakh
   description: >
     House-level coordinator for a ducted HVAC zoning system. Run ONE instance.
@@ -135,8 +135,25 @@ blueprint:
             many room dampers are open - so there are always at least this many
             open airflow paths (e.g. one bedroom plus the theater). Set to 1 for
             the original behavior (relief only when every room is closed). Heating
-            is unaffected. Never heats or over-cools a bedroom - it only opens the
-            theater/bonus room.
+            has its own setting below. Never heats or over-cools a bedroom - it
+            only opens the theater/bonus room.
+          default: 2
+          selector:
+            number:
+              min: 1
+              max: 4
+              step: 1
+              mode: box
+        min_open_zones_heat:
+          name: Minimum open zones while heating
+          description: >
+            Same idea for HEATING: while the unit heats, the theater relief flag
+            turns on whenever fewer than this many room dampers are open (e.g. the
+            nursery heating alone), so the furnace isn't pushing everything through
+            one small damper. The theater stops taking heat at its own "Force-open
+            heat ceiling". Cool-only rooms (master, server) are never opened for
+            heat. Set to 1 for the original behavior (relief only when every room
+            is closed).
           default: 2
           selector:
             number:
@@ -789,6 +806,7 @@ variables:
     {{ relief_damper is string
        or (relief_damper is not mapping and relief_damper | count > 0) }}
   min_open_zones_cool: !input min_open_zones_cool
+  min_open_zones_heat: !input min_open_zones_heat
   cool_relief_helper: !input cool_relief_helper
   relief_ride_dampers: !input relief_ride_dampers
   min_changeover: !input min_changeover
@@ -1010,11 +1028,14 @@ variables:
          else (cool_callers < min_open_zones_cool)
        ) }}
   # Pressure relief is needed when: every room is closed (any mode), OR - while
-  # cooling - fewer than the minimum zones are open (open the theater as an extra
-  # path so we never run through a single small zone).
+  # cooling or heating - fewer than that direction's minimum zones are open (open
+  # the theater as an extra path so we never run through a single small zone).
+  # Only the theater responds to this flag, and it has its own cold floor (while
+  # cooling) and heat ceiling (while heating).
   relief_needed: >
     {{ all_others_closed
-       or (main_state in ['cool', 'heat_cool'] and open_room_count < min_open_zones_cool) }}
+       or (main_state in ['cool', 'heat_cool'] and open_room_count < min_open_zones_cool)
+       or (main_state == 'heat' and open_room_count < min_open_zones_heat) }}
   # The theater opens as the relief valve exactly when relief is needed. This is
   # published to theater_relief_helper (the theater's Room Zone opens on it) and,
   # in the legacy setup only, drives relief_damper directly. Guest-room service is
@@ -1196,7 +1217,7 @@ variables:
   status_wait_note: >-
     {%- if status_wait_rooms and not co_any_waiting -%}{{ status_wait_rooms }} {{ 'wait' if status_wait_names | count > 1 else 'waits' }} its turn for {{ status_opp }}{%- endif -%}
   status_relief_note: >-
-    {%- if theater_open and winner_dir == 'cool' and not force_off -%}too few vents open, so the theater is asked to open{%- endif -%}
+    {%- if theater_open and winner_dir in ['cool', 'heat'] and not force_off -%}too few vents open, so the theater is asked to open{%- endif -%}
   # Force-run note: the thermostat target is a lever to keep the unit running
   # (it senses the hallway), not the room's target.
   status_sp: >-
