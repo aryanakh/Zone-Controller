@@ -1,5 +1,5 @@
 blueprint:
-  name: AryaNakh's Zone Controller - Coordinator (v0.3)
+  name: AryaNakh's Zone Controller - Coordinator (v0.4)
   author: AryaNakh
   description: >
     House-level coordinator for a ducted HVAC zoning system. Run ONE instance.
