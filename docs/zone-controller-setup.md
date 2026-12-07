@@ -66,7 +66,7 @@ confirm the setpoint defaults). Then **restart Home Assistant**. This creates:
 - Demand helpers: `input_text.nursery_demand`, `master_demand`, `server_demand`,
   `theater_demand`; urgent helper: `nursery_urgent`; per-room status:
   `nursery_status`, `master_status`, `server_status`, `theater_status`
-- `input_datetime.zc_last_changeover`
+- `input_datetime.zc_last_changeover`; `input_text.zc_last_run` (changeover wait)
 - Setpoint force-run: `input_boolean.zc_setpoint_manual`,
   `input_number.zc_last_cmd_setpoint`, `input_datetime.zc_manual_until`
 - Full manual override: `input_boolean.zc_bypass`
@@ -308,8 +308,17 @@ Create **one** automation from the **Coordinator** blueprint:
   server's own damper, so its relief opening isn't counted as satisfying the
   minimum (otherwise it would flip open/closed). Set this to the same switch as
   the server room's damper.
-- Compressor reversal cooldown: **3** (minutes)
+- Heat ↔ cool changeover wait: **15** (minutes)
 - Last-changeover helper: `input_datetime.zc_last_changeover`
+- Last-run helper: `input_text.zc_last_run` — the coordinator records which
+  direction the unit last ran and when it **stopped**; the 15-minute wait counts
+  from that moment. During the wait the unit is held **off** — not in the idle
+  band, which could otherwise start the opposite direction on its own (on 12/5 the
+  unit went from 6 hours of heating straight into cooling). Restarting the
+  **same** direction isn't delayed.
+- Urgent helper that may skip the changeover wait: `input_text.nursery_urgent` —
+  when the nursery is more than 2° off target it's served at once. That one case
+  can still swap heat ↔ cool directly.
 - Status / decision output *(optional but recommended)*: `input_text.zc_status`
   — the coordinator writes a one-line summary of every decision here, e.g.
   `Cooling the master bedroom · thermostat at 68° (hallway 70°) to keep it running · night`. Add it to a dashboard
@@ -489,11 +498,14 @@ satisfied. The target is clamped between the floor and ceiling.
      master's dampers go **on** (closed) so airflow focuses on the nursery. As the
      nursery recovers to within ~2° (`nursery_urgent` → `none`), the master's
      dampers reopen and both share — even though the nursery is still cooling.
-4. **Compressor reversal cooldown.** Watch `input_datetime.zc_last_changeover` —
-   after a direction change, the unit won't reverse heat↔cool again until
-   `min_changeover` minutes pass (unless no room is still calling the current
-   direction). With the default of 3 min, the nursery is served ~3 min after the
-   last reversal at worst; set the cooldown to 0 for instant reversal.
+4. **Heat ↔ cool changeover wait.** After a heating run ends, make a room ask for
+   cooling (or the reverse). The unit turns **off** instead of switching, the
+   status line reads `… needs cooling - unit off N more min after heating to
+   protect the system`, and `input_text.zc_last_run` shows `heat|<time>`. Cooling
+   starts about 15 minutes after the heating stopped. A heating run that ends with
+   nobody calling also keeps the unit off for those 15 minutes before the idle
+   band resumes. With the nursery more than 2° off target (`nursery_urgent`), it
+   switches at once instead.
    - **Setpoint limits.** During the day with the nursery heating, watch the
      thermostat target: it never goes above **74°**. Once the hallway reaches 74°
      while the nursery still calls, the status line ends with `nursery held at the
@@ -625,9 +637,12 @@ followed by any short notes that apply, joined by ` · `:
 - `Cooling the nursery and master bedroom` / `Heating the nursery` — running in
   that direction for those rooms.
 - `Cooling - the hallway is over 76°` — no room asked; the hallway passed the cap.
-- `Nursery needs heat - switching over in 2 min to protect the compressor` — a
-  higher-priority room wants the other direction; the reversal cooldown is
-  running.
+- `Nursery needs heat - unit off 9 more min after cooling to protect the system`
+  — the unit last ran the other direction less than 15 minutes ago, so it's held
+  off until the changeover wait passes.
+- `Every room is comfortable - unit off for 9 more min after heating, then back
+  to keeping the house between 64° and 76°` — a run just ended with nobody
+  calling; the idle band resumes after the wait.
 - `Every room is comfortable - just keeping the house between 64° and 76°` —
   nothing is calling and idle behavior is "hold band".
 - `Off - every room is comfortable` — nothing is calling and idle behavior is "off".

@@ -1,5 +1,5 @@
 blueprint:
-  name: AryaNakh's Zone Controller - Coordinator (v0.4)
+  name: AryaNakh's Zone Controller - Coordinator (v0.5)
   author: AryaNakh
   description: >
     House-level coordinator for a ducted HVAC zoning system. Run ONE instance.
@@ -181,16 +181,19 @@ blueprint:
               filter:
                 - domain: switch
         min_changeover:
-          name: Compressor reversal cooldown (minutes)
+          name: Heat <-> cool changeover wait (minutes)
           description: >
-            Hardware protection ONLY. The unit will not reverse heat <-> cool
-            again until this many minutes have passed since the last direction
-            change (unless nothing is still calling in the current direction, in
-            which case reversing is not a short-cycle). This is the ONLY thing
-            that can delay serving a higher-priority room - priority is never
-            yielded to a lower-priority room. Keep it short; set 0 for instant
-            reversal.
-          default: 3
+            Hardware protection. With the "Last-run helper" below set, the unit
+            never starts the OPPOSITE direction until this many minutes after it
+            STOPPED running the last one - heating never hands straight to
+            cooling, or cooling to heating, including when starting from idle.
+            The unit is held OFF during the wait (not in the idle band, whose
+            own logic could start the opposite direction). Restarting the SAME
+            direction is not delayed. The urgent helper below may skip the wait.
+            Without the last-run helper the older rule applies (only blocks a
+            direct flip within this many minutes of the last change, while a room
+            still calls the current direction).
+          default: 15
           selector:
             number:
               min: 0
@@ -205,6 +208,30 @@ blueprint:
             entity:
               filter:
                 - domain: input_datetime
+        last_run_helper:
+          name: Last-run helper (input_text, recommended)
+          description: >
+            An input_text the coordinator uses to remember which direction the
+            unit last ran (heat / cool) and when it stopped, so the changeover
+            wait above counts from when that direction ENDED. Required for the
+            full changeover protection; e.g. input_text.zc_last_run.
+          default: {}
+          selector:
+            entity:
+              filter:
+                - domain: input_text
+        changeover_urgent:
+          name: Urgent helper that may skip the changeover wait (optional)
+          description: >
+            Optional. A room's urgent-demand helper (e.g. input_text.nursery_urgent).
+            While it calls for the direction the unit needs, the changeover wait
+            is skipped so that room is served at once. Note this allows an
+            immediate heat <-> cool swap in that one case.
+          default: {}
+          selector:
+            entity:
+              filter:
+                - domain: input_text
         status_helper:
           name: Status / decision output (input_text, optional)
           description: >
@@ -766,6 +793,8 @@ variables:
   relief_ride_dampers: !input relief_ride_dampers
   min_changeover: !input min_changeover
   changeover_helper: !input changeover_helper
+  last_run_helper: !input last_run_helper
+  changeover_urgent: !input changeover_urgent
   status_helper: !input status_helper
   bypass: !input bypass
   bypassed: "{{ bypass is string and is_state(bypass, 'on') }}"
@@ -912,6 +941,39 @@ variables:
   # calling in the current direction (so switching is not a short-cycle).
   allow_flip: "{{ lockout_passed or not current_dir_still_calling }}"
   need_flip: "{{ main_dir in ['heat', 'cool'] and winner_dir in ['heat', 'cool'] and winner_dir != main_dir }}"
+  # --- changeover wait (needs the last-run helper; else the older rule above) ---
+  # The helper holds "<direction>|<unix time it stopped>", written whenever the
+  # unit leaves heat or cool (see action 0.4).
+  co_new: "{{ last_run_helper is string }}"
+  co_raw: "{{ states(last_run_helper) if co_new else '' }}"
+  last_run_dir: "{{ co_raw.split('|')[0] if '|' in co_raw else 'none' }}"
+  last_run_end: "{{ (co_raw.split('|')[1] | float(0)) if '|' in co_raw else 0 }}"
+  mins_since_run_end: "{{ (now_ts - last_run_end) / 60 }}"
+  # Still inside the wait after the last run stopped?
+  co_resting: >
+    {{ co_new and last_run_dir in ['heat', 'cool'] and mins_since_run_end < (min_changeover | float(0)) }}
+  # An urgent room may skip the wait for the direction it needs.
+  co_skip: >
+    {{ changeover_urgent is string and winner_dir in ['heat', 'cool']
+       and is_state(changeover_urgent, winner_dir) }}
+  # Must wait before running the winner's direction: either a direct flip is
+  # needed (we stop first), or the unit is stopped and the last run was the
+  # opposite direction and ended less than the wait ago.
+  co_waiting: >
+    {{ co_new and not co_skip and winner_dir in ['heat', 'cool'] and not force_off
+       and (need_flip
+            or (main_dir == 'off' and co_resting and winner_dir != last_run_dir)) }}
+  # Minutes left in the wait (a flip stops now, so the full wait is still ahead).
+  co_wait_left: >
+    {{ [((min_changeover | float(0)) - (0 if need_flip else mins_since_run_end))
+        | round(0, 'ceil') | int, 1] | max }}
+  # Idle right after a run: hold OFF instead of the heat_cool band until the wait
+  # passes, so the band can't start the opposite direction on its own.
+  co_idle_rest: "{{ co_resting and winner_dir == 'none' and idle_hold }}"
+  # Leaving heat/cool this run? Then record which direction and when (0.4).
+  co_leaving: >
+    {{ co_new and main_dir in ['heat', 'cool']
+       and (purge_now or force_off or winner_dir != main_dir) }}
   # --- relief / theater damper ---
   all_others_closed: "{{ zone_dampers | reject('is_state', 'off') | list | count == (zone_dampers | count) }}"
   # How many room dampers are currently open (off = open). Used to keep enough
@@ -963,7 +1025,7 @@ variables:
   # Force-run whenever a room (or the cap) is calling and we're not forced off.
   # In Eco Away we still serve rooms - each caps itself at its own away setpoint.
   unit_should_run: >
-    {{ winner_dir in ['heat', 'cool'] and not force_off }}
+    {{ winner_dir in ['heat', 'cool'] and not force_off and not co_waiting }}
   sensed_raw: "{{ state_attr(main_climate, 'current_temperature') }}"
   sensed_valid: "{{ is_number(sensed_raw) }}"
   sensed: "{{ sensed_raw | float(0) }}"
@@ -1111,21 +1173,28 @@ variables:
     {{ (n[:-1] | join(', ') ~ ' and ' ~ n[-1]) if n | count > 1 else n | join('') }}
   status_verb: "{{ 'Cooling' if winner_dir == 'cool' else 'Heating' }}"
   status_opp: "{{ 'heat' if winner_dir == 'cool' else 'cool' }}"
+  # Waiting out a heat <-> cool changeover (new rule, or the older one without the
+  # last-run helper), and how many minutes are left.
+  co_any_waiting: "{{ co_waiting or (not co_new and need_flip and not allow_flip) }}"
   cooldown_left: >
-    {{ [((min_changeover | float(0)) - (mins_since_change | float(0))) | round(0, 'ceil') | int, 1] | max }}
+    {{ co_wait_left if co_new else
+       [((min_changeover | float(0)) - (mins_since_change | float(0))) | round(0, 'ceil') | int, 1] | max }}
+  last_run_word: "{{ 'heating' if last_run_dir == 'heat' else 'cooling' }}"
   # Headline: what the unit is doing and for whom (or why it isn't).
   status_headline: >-
     {%- if force_off -%}Off - {{ 'vacation mode' if hm_vacation else "nobody's home" }}
+    {%- elif co_idle_rest -%}Every room is comfortable - unit off for {{ cooldown_left }} more min after {{ last_run_word }}, then back to keeping the house between {{ idle_low | round(0) | int }}° and {{ idle_high | round(0) | int }}°
     {%- elif winner_dir == 'none' and idle_hold -%}Every room is comfortable - just keeping the house between {{ idle_low | round(0) | int }}° and {{ idle_high | round(0) | int }}°
     {%- elif winner_dir == 'none' -%}Off - every room is comfortable
-    {%- elif need_flip and not allow_flip -%}{{ status_win_rooms | capitalize if status_win_rooms else 'A room' }} needs {{ 'cooling' if winner_dir == 'cool' else 'heat' }} - switching over in {{ cooldown_left }} min to protect the compressor
+    {%- elif co_waiting -%}{{ status_win_rooms | capitalize if status_win_rooms else 'A room' }} needs {{ 'cooling' if winner_dir == 'cool' else 'heat' }} - unit off {{ cooldown_left }} more min after {{ 'cooling' if winner_dir == 'heat' else 'heating' }} to protect the system
+    {%- elif co_any_waiting -%}{{ status_win_rooms | capitalize if status_win_rooms else 'A room' }} needs {{ 'cooling' if winner_dir == 'cool' else 'heat' }} - switching over in {{ cooldown_left }} min to protect the compressor
     {%- elif status_win_rooms -%}{{ status_verb }} the {{ status_win_rooms }}
     {%- elif cap_active -%}Cooling - the hallway is over {{ idle_high | round(0) | int }}°
     {%- else -%}{{ status_verb }}
     {%- endif -%}
   # Short "why" notes appended after the headline (each may be empty).
   status_wait_note: >-
-    {%- if status_wait_rooms and not (need_flip and not allow_flip) -%}{{ status_wait_rooms }} {{ 'wait' if status_wait_names | count > 1 else 'waits' }} its turn for {{ status_opp }}{%- endif -%}
+    {%- if status_wait_rooms and not co_any_waiting -%}{{ status_wait_rooms }} {{ 'wait' if status_wait_names | count > 1 else 'waits' }} its turn for {{ status_opp }}{%- endif -%}
   status_relief_note: >-
     {%- if theater_open and winner_dir == 'cool' and not force_off -%}too few vents open, so the theater is asked to open{%- endif -%}
   # Force-run note: the thermostat target is a lever to keep the unit running
@@ -1212,6 +1281,21 @@ action:
               value: "Manual override - hands off the HVAC until it is turned off"
   - condition: template
     value_template: "{{ not bypassed }}"
+
+  # --- 0.4 Remember the direction we're leaving -------------------------------
+  # When this run takes the unit out of heat or cool (to off, the idle band, a
+  # purge, or the other direction), record which direction it was and when it
+  # stopped. The changeover wait counts from this moment.
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ co_leaving }}"
+        sequence:
+          - service: input_text.set_value
+            target:
+              entity_id: !input last_run_helper
+            data:
+              value: "{{ main_dir }}|{{ now_ts | int }}"
 
   # --- 0.5 Away circulation purge --------------------------------------------
   # While the house is away and nothing is calling, periodically run the blower in
@@ -1357,6 +1441,31 @@ action:
           - service: climate.turn_off
             target:
               entity_id: !input main_climate
+      # Changeover wait: a room needs the opposite direction to the last run and
+      # the wait hasn't passed (or a direct flip was needed). Hold the unit OFF -
+      # stopping the current direction if it's still running - and start the new
+      # direction once the wait is over.
+      - conditions:
+          - condition: template
+            value_template: "{{ co_waiting }}"
+        sequence:
+          - condition: template
+            value_template: "{{ main_state != 'off' }}"
+          - service: climate.turn_off
+            target:
+              entity_id: !input main_climate
+      # Nobody calling right after a run: stay OFF until the wait passes instead
+      # of the heat_cool band, which could start the opposite direction itself
+      # (e.g. cooling a hallway the furnace just overheated).
+      - conditions:
+          - condition: template
+            value_template: "{{ co_idle_rest }}"
+        sequence:
+          - condition: template
+            value_template: "{{ main_state != 'off' }}"
+          - service: climate.turn_off
+            target:
+              entity_id: !input main_climate
       # No room is calling -> idle behavior. Hold a heat_cool safety band, or
       # (off / cap modes) switch the unit off.
       - conditions:
@@ -1415,11 +1524,14 @@ action:
               entity_id: !input changeover_helper
             data:
               timestamp: "{{ as_timestamp(now()) }}"
-      # A higher-priority room wants the opposite direction and the flip is
-      # allowed (lockout passed, or nothing still calls the current direction).
+      # A higher-priority room wants the opposite direction and may flip now:
+      # with the last-run helper that only happens when the urgent room skips the
+      # wait (otherwise the changeover-wait branch above stopped the unit);
+      # without it, the older rule (lockout passed, or nothing still calls the
+      # current direction).
       - conditions:
           - condition: template
-            value_template: "{{ need_flip and allow_flip }}"
+            value_template: "{{ need_flip and (co_new or allow_flip) }}"
         sequence:
           - service: climate.set_hvac_mode
             target:

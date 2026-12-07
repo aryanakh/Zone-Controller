@@ -95,9 +95,10 @@ room it:
 Runs once for the whole house. It:
 - reads the room demand helpers **in priority order** and sets the unit's
   direction to the highest-priority room that is calling;
-- enforces a short **compressor reversal cooldown** (default 3 min) before
-  flipping heat↔cool (unless nothing is still calling in the current direction);
-  this cooldown is the only thing that can delay serving a higher-priority room;
+- enforces a **heat ↔ cool changeover wait** (default 15 min, counted from when
+  the last direction stopped, with the unit held off meanwhile) so heating never
+  hands straight to cooling or back; an urgent nursery may skip it. This wait is
+  the only thing that can delay serving a higher-priority room;
 - turns the unit **off** when no room is calling, and back on when one is;
 - optionally **force-runs the setpoint** — pushing the central thermostat's
   target past the hallway temperature so the unit runs for a room that needs it,
@@ -152,8 +153,7 @@ Priority is the **order you list the demand helpers** in the Coordinator. When
 directions conflict, the higher-priority room wins the unit: e.g. if the nursery
 needs heat while the master needs cooling, the unit heats for the nursery first;
 the master waits until the nursery is satisfied. A lower-priority room never
-overrides priority — only the short compressor reversal cooldown can briefly
-delay the switch.
+overrides priority — only the heat ↔ cool changeover wait can delay the switch.
 
 ---
 
@@ -218,8 +218,10 @@ Full step-by-step field values and a verification checklist are in
 - **Priority arbitration** — a single air handler is time-shared by room
   priority; the most important room is served first.
 - **Enable/disable per room** — flip a toggle to drop a room out of the system.
-- **Compressor reversal cooldown** — a short (default 3 min) heat↔cool changeover
-  delay protects the compressor without ever overriding room priority.
+- **Heat ↔ cool changeover wait** — after the unit stops heating it stays off for
+  15 minutes before it may cool, and vice versa (counted from when the run ended,
+  including from idle), protecting the compressor and furnace without ever
+  overriding room priority. An urgent nursery may skip it.
 - **Setpoint force-run** — pushes the central thermostat's target past the
   hallway temperature so the unit actually runs for a room that needs it.
 - **Setpoint limits** — a hard backstop on what force-run may send the thermostat
