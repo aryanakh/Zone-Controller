@@ -222,6 +222,11 @@ Full step-by-step field values and a verification checklist are in
   delay protects the compressor without ever overriding room priority.
 - **Setpoint force-run** — pushes the central thermostat's target past the
   hallway temperature so the unit actually runs for a room that needs it.
+- **Setpoint limits** — a hard backstop on what force-run may send the thermostat
+  (day 74 °F heat / 66 °F cool, night 76 / 64), so a stale room sensor can't run
+  the unit away. During the day the nursery can ask to go past the limit: an
+  Allow / Deny prompt goes to the phones of whoever is home, and it allows itself
+  after 5 minutes if nobody answers.
 - **Full manual override / bypass** — one toggle makes the coordinator *and* every
   room stand down completely (no mode, on/off, setpoint, or dampers) for total
   hands-on control, until you turn it back off.

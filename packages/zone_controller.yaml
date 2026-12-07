@@ -275,6 +275,25 @@ input_datetime:
     has_time: true
     icon: mdi:fan-clock
 
+  # Setpoint-limit exception bookkeeping (coordinator "Setpoint Limits"): when
+  # the Allow/Deny prompt was sent, until when an exception is allowed, and until
+  # when a Deny holds.
+  zc_limit_prompt_at:
+    name: HVAC limit prompt sent
+    has_date: true
+    has_time: true
+    icon: mdi:message-question
+  zc_limit_allowed_until:
+    name: HVAC limit exception until
+    has_date: true
+    has_time: true
+    icon: mdi:thermometer-check
+  zc_limit_denied_until:
+    name: HVAC limit denied until
+    has_date: true
+    has_time: true
+    icon: mdi:thermometer-off
+
 # A wide (~5 mi) zone. Anyone inside it counts as home/approaching.
 # 5 miles ~= 8047 meters.  # TODO: set latitude/longitude to your home.
 zone:

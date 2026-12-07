@@ -73,6 +73,8 @@ confirm the setpoint defaults). Then **restart Home Assistant**. This creates:
 - Cooling relief flag: `input_boolean.zc_cool_relief`
 - Theater relief-valve flag: `input_boolean.zc_theater_relief`
 - Away circulation purge: `input_datetime.zc_purge_until`
+- Setpoint-limit prompt bookkeeping: `input_datetime.zc_limit_prompt_at`,
+  `zc_limit_allowed_until`, `zc_limit_denied_until`
 - `zone.home_wide` (~5 mi)
 
 > The **sleep-mode** and **home-occupied** booleans are **not** created by the
@@ -382,6 +384,38 @@ Create **one** automation from the **Coordinator** blueprint:
   - **Enable auto manual-edit grace: off** *(recommended — see note)*
   - Manual-edit grace / last-commanded / grace-until helpers: only needed if you
     turn the grace on; leave them unset otherwise.
+- **Setpoint Limits** (safety backstop — recommended). Force-run pushes the
+  thermostat past the hallway reading so the rooms decide when to stop; these
+  limits keep a hard stop on the thermostat in case a room sensor goes stale (the
+  12/5 six-hour heating run that took the hallway to 79°).
+  - Day — highest heating target **74** · lowest cooling target **66**
+  - Night — highest heating target **76** · lowest cooling target **64**. "Night"
+    is the night window or the night/sleep toggle (see Home / Away). Hard limit,
+    no prompts.
+  - Room that may ask to go past the day limits: `input_text.nursery_demand`
+  - Phone 1 / 2 — notify service: your Companion app services **without**
+    `notify.` (Developer Tools → Actions, search "notify"), e.g.
+    `mobile_app_aryas_iphone`; *only when this person is home*: each phone's
+    `person.*` entity.
+  - Auto-allow after **5** min · An allowed exception lasts **120** min · After
+    Deny, don't ask again for **120** min
+  - Prompt-sent / exception-until / denied-until helpers:
+    `input_datetime.zc_limit_prompt_at`, `zc_limit_allowed_until`,
+    `zc_limit_denied_until`
+
+  How it behaves: during the day, when the hallway has reached the limit while the
+  nursery still calls, the phones of whoever is home get **"Nursery needs more
+  heat"** with **Allow / Deny**. No answer in 5 minutes (or nobody home) allows it
+  automatically. An allowance is valid for 2 hours but only applies while the
+  nursery is calling — when it's satisfied the 74° limit is back, and a second
+  heating cycle inside those 2 hours reuses it without asking. **Deny** holds the
+  limit and stops the asking for 2 hours. Other rooms are simply held at the limit.
+  The outer *Setpoint floor / ceiling* above apply on their own only while an
+  exception is allowed.
+
+  > **Implication:** while the hallway is at the limit, the nursery gets no more
+  > heat until someone allows it or 5 minutes pass. That's the point: a stale
+  > nursery sensor can't run the furnace for hours unnoticed during the day.
 
 > **Theater guest room settings moved.** The coordinator no longer has a
 > *Theater Guest Room* section — guest mode, setpoints, sleep, pre-cool and boost
@@ -460,6 +494,16 @@ satisfied. The target is clamped between the floor and ceiling.
    `min_changeover` minutes pass (unless no room is still calling the current
    direction). With the default of 3 min, the nursery is served ~3 min after the
    last reversal at worst; set the cooldown to 0 for instant reversal.
+   - **Setpoint limits.** During the day with the nursery heating, watch the
+     thermostat target: it never goes above **74°**. Once the hallway reaches 74°
+     while the nursery still calls, the status line ends with `nursery held at the
+     74° daytime limit - asking, allows in 5 min` and the phone of whoever is home
+     gets the Allow / Deny prompt. Tap **Allow** → the target rises past 74° within
+     seconds and the prompt clears from both phones. Tap **Deny** instead → it
+     stays at 74° (`… (you said no)`) and you aren't asked again for 2 hours.
+     Ignore it → it allows itself after ~5–7 minutes and the prompt changes to
+     "Allowed automatically". At night the target simply stops at **76°**, with no
+     prompt.
 5. **Pressure relief while cooling.** With the server's *Cooling Ride-Along* on
    and its gate pointed at `input_boolean.zc_cool_relief`:
    - Make **both** the nursery and master call for cool. Two rooms are open, so
