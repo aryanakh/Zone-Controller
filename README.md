@@ -279,8 +279,9 @@ Full step-by-step field values and a verification checklist are in
   last-resort backstop. While **heating** with too few dampers open (the nursery
   heating alone), the theater opens as the second path too, up to its 74 °F heat
   ceiling; cool-only rooms are never opened for heat. As a last resort the
-  nursery is never left as the only open damper: if no other room takes the air,
-  the theater opens even past its floor / ceiling.
+  nursery is never left as the only open damper: while cooling the server takes
+  the extra air first (even below its usual floor), and the theater only if the
+  server can't; while heating the theater opens even past its ceiling.
 - **Day-only yield** *(optional)* — a room can be told to yield to a
   higher-priority room only during the day. At night it keeps its damper open and
   serves as the cooling-relief zone instead — e.g. the master focuses air on the

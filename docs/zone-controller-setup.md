@@ -71,8 +71,8 @@ confirm the setpoint defaults). Then **restart Home Assistant**. This creates:
   `input_number.zc_last_cmd_setpoint`, `input_datetime.zc_manual_until`
 - Full manual override: `input_boolean.zc_bypass`
 - Cooling relief flag: `input_boolean.zc_cool_relief`
-- Theater relief-valve flags: `input_boolean.zc_theater_relief`,
-  `zc_theater_must_open` (last resort)
+- Relief flags: `input_boolean.zc_theater_relief`, `zc_theater_must_open` and
+  `zc_server_must_open` (last resorts)
 - Away circulation purge: `input_datetime.zc_purge_until`
 - Setpoint-limit prompt bookkeeping: `input_datetime.zc_limit_prompt_at`,
   `zc_limit_allowed_until`, `zc_limit_denied_until`
@@ -211,6 +211,14 @@ resumes. (Omitted from the per-room lists below for brevity — set it on each.)
   > cooling cycle (the older behavior).
 - **Priority Yield:** *leave unset.* The server must never stop getting air, so it
   should not yield to the nursery (or any room).
+- **Away Circulation Purge → Last resort: open regardless while this is on:**
+  `input_boolean.zc_server_must_open` — while **cooling**, if the nursery would be
+  the only open damper, the server takes the extra cold air even below its usual
+  ride-along floor, before the theater is used. Status: `Open as a last resort so
+  one room isn't the only open vent …`. The coordinator only raises this flag
+  while cooling, so the server is never heated. **Implication:** on winter
+  afternoons when the nursery cools, the gaming room can get chilled a few degrees
+  below its normal floor.
 
 ### Theater / bonus (priority 4 — guest room + relief valve)
 The theater has two jobs: a **guest bedroom** while guest mode is on, and the
@@ -307,13 +315,17 @@ Create **one** automation from the **Coordinator** blueprint:
   (heating) — the status line says "the theater is asked to help (it stays shut if
   it's already too cold)".
 - **Dampers that must never be the only one open:** `switch.damper_nursery` ·
-  **Theater last-resort output:** `input_boolean.zc_theater_must_open` — when the
-  nursery's damper would be the only one open while the unit cools or heats, this
-  turns on and the theater opens regardless of its floor / ceiling. While cooling
-  it first gives the server ~90 seconds to ride along (the server is the better
-  place for the extra cold air); while heating it acts at once (master and server
-  are never heated). A room other than the nursery running alone — e.g. the server
-  overnight — does **not** trigger it, so the theater isn't frozen by the server.
+  **Server last-resort output:** `input_boolean.zc_server_must_open` ·
+  **Theater last-resort output:** `input_boolean.zc_theater_must_open`. When the
+  nursery's damper would be the only one open:
+  - **Cooling:** the **server** takes the extra air first, even below its ride-along
+    floor (it can use the cold; the theater can't). Only if the server still hasn't
+    opened ~90 seconds later (switched off, its automation not running…) does the
+    **theater** open past its own floor.
+  - **Heating:** the **theater** opens at once, past its 74° ceiling. The server and
+    master are never heated.
+  - A room other than the nursery running alone — e.g. the server overnight — does
+    **not** trigger either, so the theater isn't frozen by the server.
 - Relief valve damper switch *(legacy)*: **leave empty.** Only for the old setup
   where the coordinator drove the theater damper itself — setting it now would
   fight the theater's own Room Zone.
@@ -594,11 +606,14 @@ satisfied. The target is clamped between the floor and ceiling.
      at 73.5°. The master and server dampers stay closed throughout.
    - **Last resort.** Same nursery-only heating run: `zc_theater_must_open`
      turns **on** at once, and the theater stays open even past 74° (`Open as a
-     last resort so one room isn't the only open vent …`). For cooling: with the
-     server too cold to ride along and the theater below its 71° floor, make the
-     nursery call for cooling — for the first ~90 s the theater declines, then
-     the coordinator's note changes to `only one room's vent would be open, so the
-     theater opens as a last resort` and the theater opens.
+     last resort so one room isn't the only open vent …`); `zc_server_must_open`
+     stays **off**. For cooling: with the server too cold to ride along, make the
+     nursery call for cooling — `zc_server_must_open` turns **on**, the server
+     damper opens (`Open as a last resort …`) and the coordinator's note reads
+     `only one room's vent would be open, so the server takes the extra cold air`.
+     The theater stays shut. To see the theater fallback, turn the server
+     automation off first: ~90 s later the note changes to `… the server didn't
+     take the air, so the theater opens as a last resort` and the theater opens.
    - **Guest room mode.** Turn on `input_boolean.theater_guest_mode` and set the
      theater above its cool setpoint: `input_text.theater_demand` goes `cool`, the
      unit runs cool, and `switch.damper_theater` goes **off** (open) to serve it.

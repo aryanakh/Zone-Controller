@@ -119,17 +119,32 @@ blueprint:
           description: >
             Optional. Damper switch(es) of a room that must never be the only open
             path, e.g. the nursery's. When they are the only room dampers open
-            while the unit cools or heats - and no other room took the air - the
-            coordinator turns on the "Theater last-resort output" below, and the
-            theater opens even past its own too-cold floor / heat ceiling. While
-            cooling it first waits ~90 s after asking for cooling relief, so a
-            ride-along room (the server) gets the first chance.
+            while the unit cools or heats, the coordinator uses the last-resort
+            outputs below: while COOLING the server takes the extra air first (even
+            below its ride-along floor), and the theater opens past its own floor
+            only if the server still hasn't opened ~90 s later; while HEATING the
+            theater opens past its heat ceiling (the server is never heated).
           default: []
           selector:
             entity:
               multiple: true
               filter:
                 - domain: switch
+        server_must_open_helper:
+          name: Server last-resort output - cooling only (input_boolean, optional)
+          description: >
+            First fallback while COOLING. When the dampers above would be the only
+            ones open, the coordinator turns this ON and the server / gaming room
+            takes the extra cold air even below its usual ride-along floor - a
+            better use of it than the theater. The theater's last resort (below)
+            then only opens if the server still hasn't opened ~90 s later. Never
+            used for heating (the server is never heated). Point the server Room
+            Zone's "Last resort: open regardless while this is on" at it.
+          default: {}
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
         theater_must_open_helper:
           name: Theater last-resort output (input_boolean, optional)
           description: >
@@ -828,6 +843,7 @@ variables:
   relief_damper: !input relief_damper
   theater_relief_helper: !input theater_relief_helper
   lone_protect_dampers: !input lone_protect_dampers
+  server_must_open_helper: !input server_must_open_helper
   theater_must_open_helper: !input theater_must_open_helper
   # Legacy direct drive: only touch relief_damper when one is actually set (an
   # unset optional input is an empty dict).
@@ -1066,21 +1082,39 @@ variables:
        or (main_state in ['cool', 'heat_cool'] and open_room_count < min_open_zones_cool)
        or (main_state == 'heat' and open_room_count < min_open_zones_heat) }}
   # Last resort: a protected room (e.g. the nursery) would be the ONLY open damper
-  # while the unit cools or heats. Then the theater must open regardless of its
-  # own floor / ceiling. While cooling, wait until the cooling-relief flag has been
-  # on for 90 s first, so the ride-along room (server) gets the first chance.
+  # while the unit cools or heats. Cooling: the server takes the extra air first
+  # (even below its ride-along floor), and only if it still hasn't opened ~90 s
+  # later does the theater open past its own floor. Heating: the theater opens at
+  # once past its heat ceiling (the server and master are never heated).
   lone_list: >
     {{ lone_protect_dampers if (lone_protect_dampers is not mapping
          and lone_protect_dampers is not string) else
        ([lone_protect_dampers] if lone_protect_dampers is string else []) }}
   open_zone_dampers: "{{ zone_dampers | select('is_state', 'off') | list }}"
+  # Only protected dampers open, counting every room damper (server included):
+  # the condition the theater's last resort reacts to.
   lone_open: >
     {{ lone_list | count > 0 and open_zone_dampers | count > 0
        and open_zone_dampers | reject('in', lone_list) | list | count == 0 }}
-  cool_relief_on_secs: >
-    {{ (now_ts - as_timestamp((expand(cool_relief_helper) | first).last_changed, now_ts))
-       if (cool_relief_helper is string and is_state(cool_relief_helper, 'on')) else 0 }}
-  lone_cool_grace_ok: "{{ cool_relief_helper is not string or cool_relief_on_secs >= 90 }}"
+  # Same, but ignoring the ride-along room's own damper, so the server opening
+  # for the last resort doesn't switch its own flag off again (no flip-flop).
+  open_primary_dampers: "{{ open_zone_dampers | reject('in', relief_ride_list) | list }}"
+  lone_primary: >
+    {{ lone_list | count > 0 and open_primary_dampers | count > 0
+       and open_primary_dampers | reject('in', lone_list) | list | count == 0 }}
+  # Stage 1 (cooling only): the server takes the air.
+  server_must_open: >
+    {{ server_must_open_helper is string and main_state == 'cool'
+       and lone_primary and not force_off }}
+  # Stage 2 waits until stage 1 has had 90 s (or, without a server stage, the
+  # cooling-relief flag has been on 90 s) so the server gets the first chance.
+  grace_helper: >
+    {{ server_must_open_helper if server_must_open_helper is string
+       else (cool_relief_helper if cool_relief_helper is string else '') }}
+  grace_secs: >
+    {{ (now_ts - as_timestamp((expand(grace_helper) | first).last_changed, now_ts))
+       if (grace_helper != '' and is_state(grace_helper, 'on')) else 0 }}
+  lone_cool_grace_ok: "{{ grace_helper == '' or grace_secs >= 90 }}"
   theater_must_open: >
     {{ lone_open and not force_off
        and ((main_state == 'cool' and lone_cool_grace_ok) or main_state == 'heat') }}
@@ -1265,7 +1299,9 @@ variables:
   status_wait_note: >-
     {%- if status_wait_rooms and not co_any_waiting -%}{{ status_wait_rooms }} {{ 'wait' if status_wait_names | count > 1 else 'waits' }} its turn for {{ status_opp }}{%- endif -%}
   status_relief_note: >-
-    {%- if theater_must_open and winner_dir in ['cool', 'heat'] -%}only one room's vent would be open, so the theater opens as a last resort
+    {%- if theater_must_open and winner_dir == 'cool' -%}only one room's vent would be open and the server didn't take the air, so the theater opens as a last resort
+    {%- elif theater_must_open and winner_dir == 'heat' -%}only one room's vent would be open, so the theater opens as a last resort
+    {%- elif server_must_open and winner_dir == 'cool' -%}only one room's vent would be open, so the server takes the extra cold air
     {%- elif theater_open and winner_dir in ['cool', 'heat'] and not force_off -%}too few vents open - the theater is asked to help (it stays shut if it's already too {{ 'cold' if winner_dir == 'cool' else 'warm' }}){%- endif -%}
   # Force-run note: the thermostat target is a lever to keep the unit running
   # (it senses the hallway), not the room's target.
@@ -1459,6 +1495,23 @@ action:
           - service: input_boolean.turn_off
             target:
               entity_id: !input theater_relief_helper
+  # Server last-resort flag (cooling only): the server takes the extra cold air
+  # before the theater is used. Written only on change.
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ server_must_open_helper is string and server_must_open and not is_state(server_must_open_helper, 'on') }}"
+        sequence:
+          - service: input_boolean.turn_on
+            target:
+              entity_id: !input server_must_open_helper
+      - conditions:
+          - condition: template
+            value_template: "{{ server_must_open_helper is string and not server_must_open and is_state(server_must_open_helper, 'on') }}"
+        sequence:
+          - service: input_boolean.turn_off
+            target:
+              entity_id: !input server_must_open_helper
   # Last-resort flag: a protected room would be the only open damper -> the
   # theater opens regardless of its floor / ceiling. Written only on change.
   - choose:

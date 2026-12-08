@@ -404,11 +404,12 @@ blueprint:
         force_must_boolean:
           name: "Last resort: open regardless while this is on (optional)"
           description: >
-            Optional input_boolean - point it at the Coordinator's "Theater
-            last-resort output". While it is on, this room's damper opens even past
-            its force-open floor / heat ceiling, because otherwise a protected room
-            (e.g. the nursery) would be the only open path for the whole unit.
-            Leave unset on other rooms.
+            Optional input_boolean. While it is on, this room's damper opens even
+            past its force-open floor / heat ceiling / ride-along floor, because
+            otherwise a protected room (e.g. the nursery) would be the only open
+            path for the whole unit. Theater: the Coordinator's "Theater last-resort
+            output". Server: its "Server last-resort output" (cooling only, so the
+            server is never heated). Leave unset on other rooms.
           default: {}
           selector:
             entity:
