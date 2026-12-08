@@ -71,7 +71,8 @@ confirm the setpoint defaults). Then **restart Home Assistant**. This creates:
   `input_number.zc_last_cmd_setpoint`, `input_datetime.zc_manual_until`
 - Full manual override: `input_boolean.zc_bypass`
 - Cooling relief flag: `input_boolean.zc_cool_relief`
-- Theater relief-valve flag: `input_boolean.zc_theater_relief`
+- Theater relief-valve flags: `input_boolean.zc_theater_relief`,
+  `zc_theater_must_open` (last resort)
 - Away circulation purge: `input_datetime.zc_purge_until`
 - Setpoint-limit prompt bookkeeping: `input_datetime.zc_limit_prompt_at`,
   `zc_limit_allowed_until`, `zc_limit_denied_until`
@@ -263,6 +264,14 @@ the coordinator says relief is needed.
   heating alone), it stops taking heat once it reaches 74° and re-opens at 73.5°
   (74 minus hysteresis). Status: `Warm enough - not taking extra heat …`.
   0 = no ceiling.
+- **Away Circulation Purge → Last resort: open regardless while this is on:**
+  `input_boolean.zc_theater_must_open` — when the nursery would otherwise be the
+  **only** open damper (cooling or heating) and no other room took the air, the
+  coordinator turns this on and the theater opens **even past its floor (71°) or
+  ceiling (74°)**. Status: `Open as a last resort so one room isn't the only open
+  vent …`. **Implication:** on a winter afternoon the theater can get chilled into
+  the mid-60s while the nursery cools, or warmed past 74° during a long nursery
+  heating run, rather than leaving the nursery as the furnace's only outlet.
 
 > **Trade-off to know:** because the guest room yields to the master, on a night
 > when the master is pre-cooling to its sleep target for a long time the theater
@@ -293,7 +302,18 @@ Create **one** automation from the **Coordinator** blueprint:
   would then count toward the minimum and make it flip open/closed).
 - **Theater relief output:** `input_boolean.zc_theater_relief` — the coordinator
   turns this on whenever the theater must open as the relief valve. The theater's
-  Room Zone opens its damper on it (its *Force open while this is on*).
+  Room Zone opens its damper on it (its *Force open while this is on*). The
+  theater may **decline** this one if it's already too cold (cooling) or too warm
+  (heating) — the status line says "the theater is asked to help (it stays shut if
+  it's already too cold)".
+- **Dampers that must never be the only one open:** `switch.damper_nursery` ·
+  **Theater last-resort output:** `input_boolean.zc_theater_must_open` — when the
+  nursery's damper would be the only one open while the unit cools or heats, this
+  turns on and the theater opens regardless of its floor / ceiling. While cooling
+  it first gives the server ~90 seconds to ride along (the server is the better
+  place for the extra cold air); while heating it acts at once (master and server
+  are never heated). A room other than the nursery running alone — e.g. the server
+  overnight — does **not** trigger it, so the theater isn't frozen by the server.
 - Relief valve damper switch *(legacy)*: **leave empty.** Only for the old setup
   where the coordinator drove the theater damper itself — setting it now would
   fight the theater's own Room Zone.
@@ -572,6 +592,13 @@ satisfied. The target is clamped between the floor and ceiling.
      cold (`Open to ease duct pressure · 64°, closes at 74°`). Once the theater
      reaches 74° it closes (`Warm enough - not taking extra heat …`) and re-opens
      at 73.5°. The master and server dampers stay closed throughout.
+   - **Last resort.** Same nursery-only heating run: `zc_theater_must_open`
+     turns **on** at once, and the theater stays open even past 74° (`Open as a
+     last resort so one room isn't the only open vent …`). For cooling: with the
+     server too cold to ride along and the theater below its 71° floor, make the
+     nursery call for cooling — for the first ~90 s the theater declines, then
+     the coordinator's note changes to `only one room's vent would be open, so the
+     theater opens as a last resort` and the theater opens.
    - **Guest room mode.** Turn on `input_boolean.theater_guest_mode` and set the
      theater above its cool setpoint: `input_text.theater_demand` goes `cool`, the
      unit runs cool, and `switch.damper_theater` goes **off** (open) to serve it.

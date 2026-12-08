@@ -54,7 +54,7 @@ input_number:
     step: 0.5
     unit_of_measurement: "°F"
     icon: mdi:fire
-    initial: 68
+    initial: 68.5
 
   nursery_cool_sp:
     name: Nursery cool setpoint
@@ -72,7 +72,7 @@ input_number:
     step: 0.5
     unit_of_measurement: "°F"
     icon: mdi:server
-    initial: 75
+    initial: 77
 
   master_cool_sp:
     name: Master bedroom cool setpoint (day)
@@ -193,6 +193,14 @@ input_boolean:
   # is on" at this.
   zc_theater_relief:
     name: HVAC theater relief valve open
+    icon: mdi:valve-open
+
+  # Theater last-resort flag: the coordinator turns this ON when the nursery
+  # would otherwise be the only open damper; the theater then opens even past
+  # its too-cold floor / heat ceiling. Point the coordinator's "Theater
+  # last-resort output" and the theater's "Last resort: open regardless" here.
+  zc_theater_must_open:
+    name: HVAC theater last-resort open
     icon: mdi:valve-open
 
 # Per-room raw demand (heat / cool / none), written by the Room Zone blueprint

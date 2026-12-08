@@ -401,6 +401,19 @@ blueprint:
               step: 0.5
               unit_of_measurement: deg
               mode: box
+        force_must_boolean:
+          name: "Last resort: open regardless while this is on (optional)"
+          description: >
+            Optional input_boolean - point it at the Coordinator's "Theater
+            last-resort output". While it is on, this room's damper opens even past
+            its force-open floor / heat ceiling, because otherwise a protected room
+            (e.g. the nursery) would be the only open path for the whole unit.
+            Leave unset on other rooms.
+          default: {}
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
 
     schedule_section:
       name: Scheduled Activation (optional)
@@ -573,6 +586,7 @@ variables:
   force_open_boolean: !input force_open_boolean
   force_open_floor_margin: !input force_open_floor_margin
   force_open_heat_ceiling: !input force_open_heat_ceiling
+  force_must_boolean: !input force_must_boolean
   damper_switches: !input damper_switches
   active_after: !input active_after
   active_until: !input active_until
@@ -782,7 +796,10 @@ variables:
     {{ unit_heating and relief_ceiling > 0 and temp_valid and (
          temp >= relief_ceiling
          or (not damper_open_now and temp > relief_ceiling - hysteresis) ) }}
-  forced_open: "{{ force_open_flag and not relief_too_cold and not relief_too_warm }}"
+  # Last resort: open regardless of the floor / ceiling (a protected room would
+  # otherwise be the only open damper for the whole unit).
+  force_must: "{{ force_must_boolean is string and is_state(force_must_boolean, 'on') }}"
+  forced_open: "{{ force_must or (force_open_flag and not relief_too_cold and not relief_too_warm) }}"
   should_open: >
     {{ purging or forced_open or (active and not priority_served and (
          (raw_demand == 'cool' and main_mode in ['cool', 'heat_cool']) or
@@ -802,7 +819,8 @@ variables:
     {%- set target = (cool_sp if raw_demand == 'cool' else heat_sp) | round(1) -%}
     {%- if bypassed -%}Manual override - leaving this damper alone
     {%- elif purging -%}Airing out the ducts while nobody's home{% if temp_valid %} · {{ t }}°{% endif %}
-    {%- elif forced_open and not (enabled_on and active and raw_demand in ['cool', 'heat']) -%}Open to ease duct pressure{% if temp_valid and unit_heating and relief_ceiling > 0 %} · {{ t }}°, closes at {{ relief_ceiling | round(1) }}°{% elif temp_valid and not unit_heating %} · {{ t }}°, closes at {{ relief_floor | round(1) }}°{% elif temp_valid %} · {{ t }}°{% endif %}
+    {%- elif force_must and (relief_too_cold or relief_too_warm) and not (enabled_on and active and raw_demand in ['cool', 'heat']) -%}Open as a last resort so one room isn't the only open vent{% if temp_valid %} · {{ t }}°{% endif %}
+    {%- elif forced_open and not (enabled_on and active and raw_demand in ['cool', 'heat']) -%}Open to ease duct pressure{% if temp_valid and force_must %} · {{ t }}°{% elif temp_valid and unit_heating and relief_ceiling > 0 %} · {{ t }}°, closes at {{ relief_ceiling | round(1) }}°{% elif temp_valid and not unit_heating %} · {{ t }}°, closes at {{ relief_floor | round(1) }}°{% elif temp_valid %} · {{ t }}°{% endif %}
     {%- elif force_open_flag and relief_too_warm and raw_demand != 'cool' -%}Warm enough - not taking extra heat · {{ t }}°, reopens at {{ (relief_ceiling - hysteresis) | round(1) }}°
     {%- elif force_open_flag and relief_too_cold and raw_demand != 'heat' -%}Too cold to take extra air · {{ t }}°, reopens at {{ (relief_floor + hysteresis) | round(1) }}°
     {%- elif not enabled_on -%}Turned off
@@ -823,6 +841,7 @@ variables:
 trigger_variables:
   t_boost: !input boost_boolean
   t_force_open: !input force_open_boolean
+  t_force_must: !input force_must_boolean
   t_ride_gate: !input ride_along_gate
 
 trigger:
@@ -845,6 +864,12 @@ trigger:
   - platform: template
     value_template: "{{ t_force_open is string and is_state(t_force_open, 'off') }}"
     id: force_open_off
+  - platform: template
+    value_template: "{{ t_force_must is string and is_state(t_force_must, 'on') }}"
+    id: force_must_on
+  - platform: template
+    value_template: "{{ t_force_must is string and is_state(t_force_must, 'off') }}"
+    id: force_must_off
   - platform: template
     value_template: "{{ t_ride_gate is string and is_state(t_ride_gate, 'on') }}"
     id: ride_gate_on
