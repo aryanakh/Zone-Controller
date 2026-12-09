@@ -211,6 +211,13 @@ input_boolean:
     name: HVAC server last-resort open
     icon: mdi:server-network
 
+  # Idle vents open: the coordinator turns this ON while no room is calling and
+  # the unit isn't heating or cooling; every Room Zone's "Open while the unit is
+  # idle" points here, so all dampers relax open (unpowered) until the unit runs.
+  zc_idle_open:
+    name: HVAC idle vents open
+    icon: mdi:air-filter
+
 # Per-room raw demand (heat / cool / none), written by the Room Zone blueprint
 # and read by the Coordinator in priority order.
 input_text:

@@ -1,5 +1,5 @@
 blueprint:
-  name: AryaNakh's Zone Controller - Room Zone (v0.6)
+  name: AryaNakh's Zone Controller - Room Zone (v0.7)
   author: AryaNakh
   description: >
     Per-room damper control for a ducted HVAC zoning system. Instantiate once per
@@ -352,6 +352,22 @@ blueprint:
             entity:
               filter:
                 - domain: input_datetime
+        idle_open_boolean:
+          name: Open while the unit is idle (optional)
+          description: >
+            Point this at the Coordinator's "Idle vents-open output" (e.g.
+            input_boolean.zc_idle_open). While it is on - no room calling and the
+            unit not heating or cooling - this damper relaxes OPEN regardless of
+            demand or the Enable toggle (a damper that is powered closed stops
+            drawing power). As soon as the unit itself starts heating or cooling,
+            this room closes again at once (unless it needs the air), without
+            waiting for the coordinator or a re-sync. Leave unset to keep this
+            damper closed while idle.
+          default: {}
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
         force_open_boolean:
           name: Force open while this is on (optional)
           description: >
@@ -408,8 +424,8 @@ blueprint:
             past its force-open floor / heat ceiling / ride-along floor, because
             otherwise a protected room (e.g. the nursery) would be the only open
             path for the whole unit. Theater: the Coordinator's "Theater last-resort
-            output". Server: its "Server last-resort output" (cooling only, so the
-            server is never heated). Leave unset on other rooms.
+            output". Server: its "Server last-resort output" (the coordinator only
+            raises that one while cooling). Leave unset on other rooms.
           default: {}
           selector:
             entity:
@@ -584,6 +600,7 @@ variables:
   cool_ride_along_margin: !input cool_ride_along_margin
   ride_along_gate: !input ride_along_gate
   purge_until: !input purge_until
+  idle_open_boolean: !input idle_open_boolean
   force_open_boolean: !input force_open_boolean
   force_open_floor_margin: !input force_open_floor_margin
   force_open_heat_ceiling: !input force_open_heat_ceiling
@@ -766,6 +783,18 @@ variables:
   purging: >
     {{ purge_until is string
        and as_timestamp(now()) < as_timestamp(states(purge_until), 0) }}
+  # Idle vents open: the coordinator says nobody is calling and the unit is
+  # resting -> relax the damper open. Checks hvac_action itself too, so the
+  # damper closes the moment the unit starts heating or cooling (its own idle
+  # band included), without waiting for the coordinator to drop the flag.
+  main_action: "{{ state_attr(main_climate, 'hvac_action') }}"
+  unit_delivering: >
+    {{ main_action in ['heating', 'cooling', 'preheating', 'defrosting', 'drying']
+       if main_action is string
+       else main_mode not in ['off', 'fan_only'] }}
+  idle_open: >
+    {{ idle_open_boolean is string and is_state(idle_open_boolean, 'on')
+       and not unit_delivering }}
   # Force-open flag (e.g. the coordinator's theater relief output): hold the
   # damper open regardless of demand or enable, as the pressure-relief valve.
   force_open_flag: "{{ force_open_boolean is string and is_state(force_open_boolean, 'on') }}"
@@ -802,7 +831,7 @@ variables:
   force_must: "{{ force_must_boolean is string and is_state(force_must_boolean, 'on') }}"
   forced_open: "{{ force_must or (force_open_flag and not relief_too_cold and not relief_too_warm) }}"
   should_open: >
-    {{ purging or forced_open or (active and not priority_served and (
+    {{ purging or idle_open or forced_open or (active and not priority_served and (
          (raw_demand == 'cool' and main_mode in ['cool', 'heat_cool']) or
          (raw_demand == 'heat' and main_mode in ['heat', 'heat_cool']) or
          cool_riding
@@ -820,6 +849,7 @@ variables:
     {%- set target = (cool_sp if raw_demand == 'cool' else heat_sp) | round(1) -%}
     {%- if bypassed -%}Manual override - leaving this damper alone
     {%- elif purging -%}Airing out the ducts while nobody's home{% if temp_valid %} · {{ t }}°{% endif %}
+    {%- elif idle_open -%}Unit resting - vent left open{% if temp_valid %} · {{ t }}°{% endif %}
     {%- elif force_must and (relief_too_cold or relief_too_warm) and not (enabled_on and active and raw_demand in ['cool', 'heat']) -%}Open as a last resort so one room isn't the only open vent{% if temp_valid %} · {{ t }}°{% endif %}
     {%- elif forced_open and not (enabled_on and active and raw_demand in ['cool', 'heat']) -%}Open to ease duct pressure{% if temp_valid and force_must %} · {{ t }}°{% elif temp_valid and unit_heating and relief_ceiling > 0 %} · {{ t }}°, closes at {{ relief_ceiling | round(1) }}°{% elif temp_valid and not unit_heating %} · {{ t }}°, closes at {{ relief_floor | round(1) }}°{% elif temp_valid %} · {{ t }}°{% endif %}
     {%- elif force_open_flag and relief_too_warm and raw_demand != 'cool' -%}Warm enough - not taking extra heat · {{ t }}°, reopens at {{ (relief_ceiling - hysteresis) | round(1) }}°
@@ -843,6 +873,7 @@ trigger_variables:
   t_boost: !input boost_boolean
   t_force_open: !input force_open_boolean
   t_force_must: !input force_must_boolean
+  t_idle_open: !input idle_open_boolean
   t_ride_gate: !input ride_along_gate
 
 trigger:
@@ -871,6 +902,12 @@ trigger:
   - platform: template
     value_template: "{{ t_force_must is string and is_state(t_force_must, 'off') }}"
     id: force_must_off
+  - platform: template
+    value_template: "{{ t_idle_open is string and is_state(t_idle_open, 'on') }}"
+    id: idle_open_on
+  - platform: template
+    value_template: "{{ t_idle_open is string and is_state(t_idle_open, 'off') }}"
+    id: idle_open_off
   - platform: template
     value_template: "{{ t_ride_gate is string and is_state(t_ride_gate, 'on') }}"
     id: ride_gate_on

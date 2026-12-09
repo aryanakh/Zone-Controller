@@ -121,7 +121,10 @@ Runs once for the whole house. It:
   runs the blower in fan-only for a few minutes with every damper open while the
   house is away, so air moves through all the ducts to discourage stagnant-air
   mold / condensation; it yields the unit instantly when a room calls or you
-  return.
+  return;
+- optionally **opens every damper while idle** — when no room is calling and the
+  unit isn't heating or cooling, all dampers relax open (unpowered), and each
+  closes again the moment the unit starts.
 
 ### 3. Helper package — `packages/zone_controller.yaml`
 Creates the supporting entities: per-room setpoints including the theater's

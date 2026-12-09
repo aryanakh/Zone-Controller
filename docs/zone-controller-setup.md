@@ -74,6 +74,7 @@ confirm the setpoint defaults). Then **restart Home Assistant**. This creates:
 - Relief flags: `input_boolean.zc_theater_relief`, `zc_theater_must_open` and
   `zc_server_must_open` (last resorts)
 - Away circulation purge: `input_datetime.zc_purge_until`
+- Idle vents open: `input_boolean.zc_idle_open`
 - Setpoint-limit prompt bookkeeping: `input_datetime.zc_limit_prompt_at`,
   `zc_limit_allowed_until`, `zc_limit_denied_until`
 - `zone.home_wide` (~5 mi)
@@ -294,6 +295,23 @@ the coordinator says relief is needed.
 > what lets each room open its damper during a purge so air moves through its
 > duct. Leave it unset on any room you want to exclude from purges.
 
+> **Idle vents open.** On **every** Room Zone (nursery, master, server, theater),
+> set *Away Circulation Purge → Open while the unit is idle* =
+> `input_boolean.zc_idle_open`. While no room is calling and the unit is not
+> heating or cooling, every damper relaxes **open**. Your dampers are powered to
+> close, so this stops holding them shut for nothing and lets air drift between
+> rooms. The moment the unit starts heating or cooling (a room's call, or the idle
+> band kicking in on its own) each room closes again **straight away** - it reads
+> the thermostat's `hvac_action` itself, no re-sync wait. **Implications:**
+> - Open dampers with the fan on Auto move very little air; it's not a purge.
+> - Every non-calling damper now moves twice per run (open when idle, close when
+>   the unit starts) - more motor cycles, but far less time powered.
+> - It opens even a room that's turned off (e.g. by the nursery door automation),
+>   since an open, unpowered damper with nothing blowing does no harm.
+> - A damper takes its own travel time (often 30-90 s) to close, so the first
+>   seconds of a run can reach a room that isn't calling.
+> - Rooms on *Full manual override* are left alone as before.
+
 ## 4. Create the coordinator automation
 
 Create **one** automation from the **Coordinator** blueprint:
@@ -326,6 +344,13 @@ Create **one** automation from the **Coordinator** blueprint:
     master are never heated.
   - A room other than the nursery running alone — e.g. the server overnight — does
     **not** trigger either, so the theater isn't frozen by the server.
+- **Idle vents-open output:** `input_boolean.zc_idle_open` — on while nobody is
+  calling and the unit's `hvac_action` isn't heating or cooling; every Room Zone's
+  *Open while the unit is idle* points at it. While it's on, the relief logic
+  counts the room dampers as closed, and for 30 s after it turns off it holds the
+  relief flags as they were, so the theater and server don't flap while the
+  dampers settle. The status line ends with `every vent open while the unit rests`.
+  A thermostat that doesn't report `hvac_action` only gets idle-open while it's off.
 - Relief valve damper switch *(legacy)*: **leave empty.** Only for the old setup
   where the coordinator drove the theater damper itself — setting it now would
   fight the theater's own Room Zone.
@@ -645,6 +670,12 @@ satisfied. The target is clamped between the floor and ceiling.
    exceeds 76, heating below 64, otherwise coasting. (In **cap** mode instead, it
    stays off until the hallway passes 76, then shows
    `Starting cooling (hallway over 76°)`.)
+   **Idle vents open** *(if set up)*: in the same state every damper switch reads
+   **off** (open), `zc_idle_open` is **on** and each room says `Unit resting - vent
+   left open`. Nudge the thermostat's band so the unit starts heating or cooling on
+   its own: within seconds every room damper switch goes **on** (closed) and
+   `zc_idle_open` turns off. Make a room call instead: the others close, the
+   caller stays open.
 10. **House mode.** Set the house-mode selector to **Away** → within ~2 min the
    unit switches to the eco preset but keeps running. Set it to **Vacation** →
    the unit turns off entirely (server room included). Set it back to **Home** →
