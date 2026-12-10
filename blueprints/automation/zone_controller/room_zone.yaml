@@ -81,6 +81,25 @@ blueprint:
             entity:
               filter:
                 - domain: input_boolean
+        pause_boolean:
+          name: Pause while this is on (optional)
+          description: >
+            An input_boolean another automation turns on to pause this room - e.g.
+            input_boolean.nursery_door_paused from a door automation. While it is
+            on the room acts as if turned off (no demand, damper closed) but the
+            Enable toggle is never touched, so a manual "off" and a pause can't
+            undo each other. It resumes as soon as the pause turns off.
+          default: {}
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
+        pause_reason:
+          name: Pause reason (status text)
+          description: Shown in the room status while paused, after "Paused - ".
+          default: door open
+          selector:
+            text: {}
 
     sensors_section:
       name: Sensors & Entities
@@ -581,6 +600,9 @@ variables:
   status_helper: !input status_helper
   bypass: !input bypass
   bypassed: "{{ bypass is string and is_state(bypass, 'on') }}"
+  pause_boolean: !input pause_boolean
+  pause_reason: !input pause_reason
+  paused: "{{ pause_boolean is string and is_state(pause_boolean, 'on') }}"
   zone_mode: !input zone_mode
   occupancy_sensor: !input occupancy_sensor
   room_temp_sensor: !input room_temp_sensor
@@ -697,7 +719,7 @@ variables:
   # Hard gate: enabled AND (mode-eligible OR inside the scheduled window OR away OR
   # comfort boost - away keeps the room eligible so it can be capped at its away
   # setpoint; boost keeps it eligible so it cools to the sleep target on demand).
-  active: "{{ enabled_on and (mode_active or schedule_active or away_active or boost_active) }}"
+  active: "{{ enabled_on and not paused and (mode_active or schedule_active or away_active or boost_active) }}"
   # Raw directional demand with a true two-sided deadband, independent of the
   # unit's mode. The room's own last-published demand (in demand_helper) is the
   # state memory: engage above cool_sp+hyst, then hold 'cool' until temp drops
@@ -849,12 +871,13 @@ variables:
     {%- set target = (cool_sp if raw_demand == 'cool' else heat_sp) | round(1) -%}
     {%- if bypassed -%}Manual override - leaving this damper alone
     {%- elif purging -%}Airing out the ducts while nobody's home{% if temp_valid %} · {{ t }}°{% endif %}
-    {%- elif idle_open -%}Unit resting - vent left open{% if temp_valid %} · {{ t }}°{% endif %}
+    {%- elif idle_open -%}{% if paused and enabled_on %}Paused - {{ pause_reason }} · vent left open while the unit rests{% else %}Unit resting - vent left open{% endif %}{% if temp_valid %} · {{ t }}°{% endif %}
     {%- elif force_must and (relief_too_cold or relief_too_warm) and not (enabled_on and active and raw_demand in ['cool', 'heat']) -%}Open as a last resort so one room isn't the only open vent{% if temp_valid %} · {{ t }}°{% endif %}
     {%- elif forced_open and not (enabled_on and active and raw_demand in ['cool', 'heat']) -%}Open to ease duct pressure{% if temp_valid and force_must %} · {{ t }}°{% elif temp_valid and unit_heating and relief_ceiling > 0 %} · {{ t }}°, closes at {{ relief_ceiling | round(1) }}°{% elif temp_valid and not unit_heating %} · {{ t }}°, closes at {{ relief_floor | round(1) }}°{% elif temp_valid %} · {{ t }}°{% endif %}
     {%- elif force_open_flag and relief_too_warm and raw_demand != 'cool' -%}Warm enough - not taking extra heat · {{ t }}°, reopens at {{ (relief_ceiling - hysteresis) | round(1) }}°
     {%- elif force_open_flag and relief_too_cold and raw_demand != 'heat' -%}Too cold to take extra air · {{ t }}°, reopens at {{ (relief_floor + hysteresis) | round(1) }}°
     {%- elif not enabled_on -%}Turned off
+    {%- elif paused -%}Paused - {{ pause_reason }}{% if temp_valid %} · {{ t }}°{% endif %}
     {%- elif not temp_valid -%}No temperature reading - keeping the damper closed
     {%- elif not active -%}Unoccupied, so not conditioning · {{ t }}°
     {%- elif raw_demand in ['cool', 'heat'] and priority_served and not forced_open -%}Wants {{ verb }}, but the {{ yield_to_name }} gets the air first · {{ t }}° → {{ target }}°
@@ -874,6 +897,7 @@ trigger_variables:
   t_force_open: !input force_open_boolean
   t_force_must: !input force_must_boolean
   t_idle_open: !input idle_open_boolean
+  t_pause: !input pause_boolean
   t_ride_gate: !input ride_along_gate
 
 trigger:
@@ -908,6 +932,12 @@ trigger:
   - platform: template
     value_template: "{{ t_idle_open is string and is_state(t_idle_open, 'off') }}"
     id: idle_open_off
+  - platform: template
+    value_template: "{{ t_pause is string and is_state(t_pause, 'on') }}"
+    id: pause_on
+  - platform: template
+    value_template: "{{ t_pause is string and is_state(t_pause, 'off') }}"
+    id: pause_off
   - platform: template
     value_template: "{{ t_ride_gate is string and is_state(t_ride_gate, 'on') }}"
     id: ride_gate_on

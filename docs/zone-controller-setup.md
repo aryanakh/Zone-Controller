@@ -124,6 +124,15 @@ resumes. (Omitted from the per-room lists below for brevity — set it on each.)
   it's more than 2° past its setpoint, so lower-priority rooms yield to it **only
   in extreme cases** (e.g. 75° when it needs 70°) and stop once it recovers to
   ~72°. (Leave its own "Yield to..." unset — the nursery never yields.)
+- **Pause while this is on:** `input_boolean.nursery_door_paused` · *Pause reason*:
+  `door open` (the default). Your `nursery_door_hvac` package decides **when** the
+  door pauses the nursery (awake windows, cameras, nap-over, sitter); it flips only
+  this flag. While it's on the nursery stops calling and closes its damper, and
+  its status reads `Paused - door open`. `nursery_enabled` stays yours alone, so a
+  manual "off" is never undone by the door, and the door can't fight it.
+  **Implications:** while the unit is resting the paused nursery's vent still
+  relaxes open like every other room (status `Paused - door open · vent left open
+  while the unit rests`); nothing is blowing then.
 
 ### Master bedroom (priority 2 — occupancy, cool-only, sleep, 2 dampers)
 - Room enable toggle: `input_boolean.master_enabled`
