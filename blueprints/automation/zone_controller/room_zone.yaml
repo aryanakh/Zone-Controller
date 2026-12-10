@@ -917,9 +917,18 @@ trigger:
   - platform: state
     entity_id: !input room_temp_sensor
     id: temp
+  # The thermostat: wake on a MODE change (to: null ignores attribute-only
+  # changes such as the coordinator re-aiming its setpoint or the hallway
+  # reading), and on hvac_action so a room closes the moment the unit starts or
+  # stops heating / cooling. Those are the only thermostat facts a room uses.
   - platform: state
     entity_id: !input main_climate
+    to: ~
     id: main
+  - platform: state
+    entity_id: !input main_climate
+    attribute: hvac_action
+    id: main_action
   - platform: state
     entity_id: !input enabled
     id: enabled

@@ -536,6 +536,17 @@ temperature (e.g. cool → 65 °F) so it actually runs; the room dampers then do
 real regulation and the coordinator turns the unit off once every room is
 satisfied. The target is clamped between the floor and ceiling.
 
+**It only re-aims when needed.** Once set, the target is left alone while it
+stays more than 1° past the hallway on the running side (cooling: at least 1°
+below the hallway; heating: at least 1° above). It is rewritten only when the
+hallway catches up to within 1°, when the target is outside the allowed range
+(e.g. at 07:00 the day limits replace the night ones), or when the unit switches
+direction. Before, every small wobble of the hallway reading around a half-degree
+rewrote the setpoint, up to once a minute. The Room Zones also no longer wake up
+on setpoint or hallway-reading changes; they only wake when the thermostat
+changes **mode** or starts/stops heating or cooling (`hvac_action`). Expect far
+fewer runs in each automation's trace list and less Zigbee traffic.
+
 **Keeping manual control.** Three levels, lightest to heaviest:
 - **Setpoint only** — turn `input_boolean.zc_setpoint_manual` **on**. The
   coordinator stops touching the *setpoint* (you pick the temperature) but still

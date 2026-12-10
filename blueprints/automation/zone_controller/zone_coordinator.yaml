@@ -1224,6 +1224,25 @@ variables:
     {{ [[ (sensed - run_offset) if winner_dir == 'cool' else (sensed + run_offset),
           sp_lo ] | max, sp_hi ] | min }}
   desired_sp: "{{ ((desired_sp_raw | float(0)) / sp_step) | round(0) * sp_step }}"
+  # Only re-aim the thermostat when it actually needs it, instead of chasing the
+  # hallway every time it moves (each rewrite is a thermostat change every room
+  # used to wake up on). Push when: the current target is unknown; it's outside
+  # the allowed range (e.g. the day limits took over from the night ones); or
+  # it's within 1 deg of the hallway on the running side, so the unit could
+  # soon think it's done (a heat target above the hallway is also caught here
+  # when switching to cooling, and vice versa).
+  sp_out_of_range: >
+    {{ cur_sp_valid and (cur_sp < sp_lo - 0.25 or cur_sp > sp_hi + 0.25) }}
+  sp_too_close: >
+    {{ cur_sp_valid and sensed_valid and (
+         (winner_dir == 'cool' and cur_sp > sensed - 1)
+         or (winner_dir == 'heat' and cur_sp < sensed + 1) ) }}
+  sp_needs_push: >
+    {{ (not cur_sp_valid) or sp_out_of_range or sp_too_close }}
+  sp_will_write: >
+    {{ sp_needs_push and ((not cur_sp_valid) or ((cur_sp - desired_sp) | abs > 0.5)) }}
+  # What the thermostat will be set to after this run (for the status line).
+  sp_shown: "{{ desired_sp if (sp_will_write or not cur_sp_valid) else cur_sp }}"
   manual_hard: "{{ setpoint_manual is string and is_state(setpoint_manual, 'on') }}"
   has_bookkeeping: "{{ last_cmd_setpoint is string and manual_until is string }}"
   last_cmd_valid: "{{ has_bookkeeping and is_number(states(last_cmd_setpoint)) }}"
@@ -1350,7 +1369,7 @@ variables:
   status_sp: >-
     {%- if manage_setpoint and manual_hard -%}thermostat on manual
     {%- elif manage_now and grace_active -%}leaving your thermostat change alone for now
-    {%- elif manage_now -%}thermostat at {{ desired_sp | round(0) | int }}° (hallway {{ sensed | round(0) | int }}°) to keep it running
+    {%- elif manage_now -%}thermostat at {{ sp_shown | round(0) | int }}° (hallway {{ sensed | round(0) | int }}°) to keep it running
     {%- endif -%}
   # Setpoint-limit note: held at the daytime limit (asking / denied) or lifted.
   limit_wait_left: >
@@ -1796,10 +1815,11 @@ action:
           - condition: template
             value_template: "{{ grace_active }}"
         sequence: []
-      # Manage: if the current target isn't already the forcing value, set it.
+      # Manage: re-aim only when the current target needs it (see sp_needs_push)
+      # and differs from the forcing value - not on every hallway change.
       - conditions:
           - condition: template
-            value_template: "{{ (not cur_sp_valid) or ((cur_sp - desired_sp) | abs > 0.5) }}"
+            value_template: "{{ sp_will_write }}"
         sequence:
           - service: climate.set_temperature
             target:
