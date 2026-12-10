@@ -166,21 +166,23 @@ resumes. (Omitted from the per-room lists below for brevity — set it on each.)
   and is capped at 75° — so it can't bake to 78 while you're out, but still runs
   warmer than its day target to save power.
 - **Scheduled activation** (pre-cool for sleep):
-  - Active after: **20:00:00** · Active until: **07:00:00**
+  - Active after: **21:00:00** · Active until: **07:00:00**
   - Schedule requires house occupied: `input_boolean.<your_home_occupied>`
   - Start the window earlier when this is on: `input_boolean.theater_guest_mode`
     · Early-start minutes: **60** — when the theater guest room is running (extra
-    load, less airflow per room), pre-cool begins at **19:00** instead of 20:00 so
+    load, less airflow per room), pre-cool begins at **20:00** instead of 21:00 so
     the bedroom still reaches its sleep target on time.
 
-  This makes the master bedroom start pre-cooling around 8pm whenever the house
+  This makes the master bedroom start pre-cooling around 9pm whenever the house
   is occupied, on top of its occupancy behaviour (the window runs overnight to
   07:00). Inside the window the room automatically switches to the **68 °F**
   sleep/pre-cool setpoint — you do **not** need to flip Sleep mode; the toggle is
   just a manual override to pull the target down at any other time. So at, say,
-  9pm and 74° the room will already be cooling toward 68. It becomes active if
-  the room is occupied **or** it's after 8pm and someone is home. Latency is up
-  to the ~5 min room resync, hence "around" 8pm.
+  9:30pm and 74° the room will already be cooling toward 68. It becomes active if
+  the room is occupied **or** it's after 9pm and someone is home. Latency is up
+  to the ~5 min room resync, hence "around" 9pm. This also lines up with the
+  coordinator's night window (21:00–07:00), so the night limits and the master's
+  pre-cool start together.
 
 ### Server room (priority 3 — always on, cool-only)
 - Room enable toggle: `input_boolean.server_enabled`
@@ -285,7 +287,7 @@ the coordinator says relief is needed.
 > **Trade-off to know:** because the guest room yields to the master, on a night
 > when the master is pre-cooling to its sleep target for a long time the theater
 > waits its turn and may reach its own target later. The master's *early start*
-> (19:00 when guest mode is on) helps the master finish sooner. If the guest's
+> (20:00 when guest mode is on) helps the master finish sooner. If the guest's
 > comfort matters more than strict ordering, drop `input_text.master_demand` from
 > the theater's yield list.
 
@@ -651,7 +653,7 @@ satisfied. The target is clamped between the floor and ceiling.
    direction. With every room satisfied/disabled, it switches off.
 7. **Sleep / pre-cool.** Turn on `input_boolean.<your_sleep_mode>`; the master
    bedroom uses the 68 °F sleep cool setpoint. The same 68 °F target applies
-   automatically inside the 20:00–07:00 window (house occupied) without touching
+   automatically inside the 21:00–07:00 window (house occupied) without touching
    the toggle — so an evening reading above 68 begins pre-cooling on its own.
    - **Comfort boost.** In the middle of the day, turn on
      `input_boolean.master_boost`: the master switches to the 68 °F target and
