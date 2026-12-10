@@ -1,5 +1,5 @@
 blueprint:
-  name: AryaNakh's Zone Controller - Room Zone (v0.5)
+  name: AryaNakh's Zone Controller - Room Zone (v0.7)
   author: AryaNakh
   description: >
     Per-room damper control for a ducted HVAC zoning system. Instantiate once per
@@ -352,6 +352,22 @@ blueprint:
             entity:
               filter:
                 - domain: input_datetime
+        idle_open_boolean:
+          name: Open while the unit is idle (optional)
+          description: >
+            Point this at the Coordinator's "Idle vents-open output" (e.g.
+            input_boolean.zc_idle_open). While it is on - no room calling and the
+            unit not heating or cooling - this damper relaxes OPEN regardless of
+            demand or the Enable toggle (a damper that is powered closed stops
+            drawing power). As soon as the unit itself starts heating or cooling,
+            this room closes again at once (unless it needs the air), without
+            waiting for the coordinator or a re-sync. Leave unset to keep this
+            damper closed while idle.
+          default: {}
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
         force_open_boolean:
           name: Force open while this is on (optional)
           description: >
@@ -375,7 +391,8 @@ blueprint:
             the floor (+ hysteresis) - so a relief valve can't be frozen when some
             other room (e.g. the server) keeps the unit cooling for hours. Example:
             sleep setpoint 69, margin 3 -> relief stops at 66. Set to 20 to
-            effectively disable. Default 3.
+            effectively disable. Default 3. Applies only while the unit is NOT
+            heating - a cold room taking warm relief air is fine.
           default: 3.0
           selector:
             number:
@@ -384,6 +401,36 @@ blueprint:
               step: 0.5
               unit_of_measurement: deg
               mode: box
+        force_open_heat_ceiling:
+          name: Force-open heat ceiling (deg, 0 = no ceiling)
+          description: >
+            While the unit is HEATING, stop taking relief air once this room
+            reaches this temperature (it re-opens once it cools back below the
+            ceiling minus hysteresis). Keeps the relief room from being overheated
+            when it is the second airflow path for a room that's heating alone.
+            0 = no ceiling. Default 74.
+          default: 74.0
+          selector:
+            number:
+              min: 0.0
+              max: 90.0
+              step: 0.5
+              unit_of_measurement: deg
+              mode: box
+        force_must_boolean:
+          name: "Last resort: open regardless while this is on (optional)"
+          description: >
+            Optional input_boolean. While it is on, this room's damper opens even
+            past its force-open floor / heat ceiling / ride-along floor, because
+            otherwise a protected room (e.g. the nursery) would be the only open
+            path for the whole unit. Theater: the Coordinator's "Theater last-resort
+            output". Server: its "Server last-resort output" (the coordinator only
+            raises that one while cooling). Leave unset on other rooms.
+          default: {}
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
 
     schedule_section:
       name: Scheduled Activation (optional)
@@ -553,8 +600,11 @@ variables:
   cool_ride_along_margin: !input cool_ride_along_margin
   ride_along_gate: !input ride_along_gate
   purge_until: !input purge_until
+  idle_open_boolean: !input idle_open_boolean
   force_open_boolean: !input force_open_boolean
   force_open_floor_margin: !input force_open_floor_margin
+  force_open_heat_ceiling: !input force_open_heat_ceiling
+  force_must_boolean: !input force_must_boolean
   damper_switches: !input damper_switches
   active_after: !input active_after
   active_until: !input active_until
@@ -733,6 +783,18 @@ variables:
   purging: >
     {{ purge_until is string
        and as_timestamp(now()) < as_timestamp(states(purge_until), 0) }}
+  # Idle vents open: the coordinator says nobody is calling and the unit is
+  # resting -> relax the damper open. Checks hvac_action itself too, so the
+  # damper closes the moment the unit starts heating or cooling (its own idle
+  # band included), without waiting for the coordinator to drop the flag.
+  main_action: "{{ state_attr(main_climate, 'hvac_action') }}"
+  unit_delivering: >
+    {{ main_action in ['heating', 'cooling', 'preheating', 'defrosting', 'drying']
+       if main_action is string
+       else main_mode not in ['off', 'fan_only'] }}
+  idle_open: >
+    {{ idle_open_boolean is string and is_state(idle_open_boolean, 'on')
+       and not unit_delivering }}
   # Force-open flag (e.g. the coordinator's theater relief output): hold the
   # damper open regardless of demand or enable, as the pressure-relief valve.
   force_open_flag: "{{ force_open_boolean is string and is_state(force_open_boolean, 'on') }}"
@@ -746,14 +808,30 @@ variables:
          if (damper_switches is mapping and 'entity_id' in damper_switches) else [] %}
     {{ [e] if e is string else e | list }}
   damper_open_now: "{{ damper_ids | select('is_state', 'off') | list | count > 0 }}"
+  # Is the unit delivering HEAT? (heat mode, or the heat_cool band while its own
+  # action is heating.) The cold floor only matters when it isn't - a cold room
+  # taking warm relief air is fine - and the heat ceiling only matters when it is.
+  unit_heating: >
+    {{ main_mode == 'heat'
+       or (main_mode == 'heat_cool' and state_attr(main_climate, 'hvac_action') == 'heating') }}
   relief_floor: "{{ cool_sp - force_open_floor_margin }}"
   relief_too_cold: >
-    {{ temp_valid and cool_sp_valid and (
+    {{ not unit_heating and temp_valid and cool_sp_valid and (
          temp < relief_floor
          or (not damper_open_now and temp < relief_floor + hysteresis) ) }}
-  forced_open: "{{ force_open_flag and not relief_too_cold }}"
+  # Heat ceiling: while heating, stop taking relief air at the ceiling; re-open
+  # only below ceiling - hysteresis (the damper's state is the memory).
+  relief_ceiling: "{{ force_open_heat_ceiling | float(0) }}"
+  relief_too_warm: >
+    {{ unit_heating and relief_ceiling > 0 and temp_valid and (
+         temp >= relief_ceiling
+         or (not damper_open_now and temp > relief_ceiling - hysteresis) ) }}
+  # Last resort: open regardless of the floor / ceiling (a protected room would
+  # otherwise be the only open damper for the whole unit).
+  force_must: "{{ force_must_boolean is string and is_state(force_must_boolean, 'on') }}"
+  forced_open: "{{ force_must or (force_open_flag and not relief_too_cold and not relief_too_warm) }}"
   should_open: >
-    {{ purging or forced_open or (active and not priority_served and (
+    {{ purging or idle_open or forced_open or (active and not priority_served and (
          (raw_demand == 'cool' and main_mode in ['cool', 'heat_cool']) or
          (raw_demand == 'heat' and main_mode in ['heat', 'heat_cool']) or
          cool_riding
@@ -771,7 +849,10 @@ variables:
     {%- set target = (cool_sp if raw_demand == 'cool' else heat_sp) | round(1) -%}
     {%- if bypassed -%}Manual override - leaving this damper alone
     {%- elif purging -%}Airing out the ducts while nobody's home{% if temp_valid %} · {{ t }}°{% endif %}
-    {%- elif forced_open and not (enabled_on and active and raw_demand in ['cool', 'heat']) -%}Open to ease duct pressure{% if temp_valid %} · {{ t }}°, closes at {{ relief_floor | round(1) }}°{% endif %}
+    {%- elif idle_open -%}Unit resting - vent left open{% if temp_valid %} · {{ t }}°{% endif %}
+    {%- elif force_must and (relief_too_cold or relief_too_warm) and not (enabled_on and active and raw_demand in ['cool', 'heat']) -%}Open as a last resort so one room isn't the only open vent{% if temp_valid %} · {{ t }}°{% endif %}
+    {%- elif forced_open and not (enabled_on and active and raw_demand in ['cool', 'heat']) -%}Open to ease duct pressure{% if temp_valid and force_must %} · {{ t }}°{% elif temp_valid and unit_heating and relief_ceiling > 0 %} · {{ t }}°, closes at {{ relief_ceiling | round(1) }}°{% elif temp_valid and not unit_heating %} · {{ t }}°, closes at {{ relief_floor | round(1) }}°{% elif temp_valid %} · {{ t }}°{% endif %}
+    {%- elif force_open_flag and relief_too_warm and raw_demand != 'cool' -%}Warm enough - not taking extra heat · {{ t }}°, reopens at {{ (relief_ceiling - hysteresis) | round(1) }}°
     {%- elif force_open_flag and relief_too_cold and raw_demand != 'heat' -%}Too cold to take extra air · {{ t }}°, reopens at {{ (relief_floor + hysteresis) | round(1) }}°
     {%- elif not enabled_on -%}Turned off
     {%- elif not temp_valid -%}No temperature reading - keeping the damper closed
@@ -791,6 +872,8 @@ variables:
 trigger_variables:
   t_boost: !input boost_boolean
   t_force_open: !input force_open_boolean
+  t_force_must: !input force_must_boolean
+  t_idle_open: !input idle_open_boolean
   t_ride_gate: !input ride_along_gate
 
 trigger:
@@ -814,6 +897,18 @@ trigger:
     value_template: "{{ t_force_open is string and is_state(t_force_open, 'off') }}"
     id: force_open_off
   - platform: template
+    value_template: "{{ t_force_must is string and is_state(t_force_must, 'on') }}"
+    id: force_must_on
+  - platform: template
+    value_template: "{{ t_force_must is string and is_state(t_force_must, 'off') }}"
+    id: force_must_off
+  - platform: template
+    value_template: "{{ t_idle_open is string and is_state(t_idle_open, 'on') }}"
+    id: idle_open_on
+  - platform: template
+    value_template: "{{ t_idle_open is string and is_state(t_idle_open, 'off') }}"
+    id: idle_open_off
+  - platform: template
     value_template: "{{ t_ride_gate is string and is_state(t_ride_gate, 'on') }}"
     id: ride_gate_on
   - platform: template
@@ -822,9 +917,18 @@ trigger:
   - platform: state
     entity_id: !input room_temp_sensor
     id: temp
+  # The thermostat: wake on a MODE change (to: null ignores attribute-only
+  # changes such as the coordinator re-aiming its setpoint or the hallway
+  # reading), and on hvac_action so a room closes the moment the unit starts or
+  # stops heating / cooling. Those are the only thermostat facts a room uses.
   - platform: state
     entity_id: !input main_climate
+    to: ~
     id: main
+  - platform: state
+    entity_id: !input main_climate
+    attribute: hvac_action
+    id: main_action
   - platform: state
     entity_id: !input enabled
     id: enabled

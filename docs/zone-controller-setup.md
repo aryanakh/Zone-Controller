@@ -71,8 +71,10 @@ confirm the setpoint defaults). Then **restart Home Assistant**. This creates:
   `input_number.zc_last_cmd_setpoint`, `input_datetime.zc_manual_until`
 - Full manual override: `input_boolean.zc_bypass`
 - Cooling relief flag: `input_boolean.zc_cool_relief`
-- Theater relief-valve flag: `input_boolean.zc_theater_relief`
+- Relief flags: `input_boolean.zc_theater_relief`, `zc_theater_must_open` and
+  `zc_server_must_open` (last resorts)
 - Away circulation purge: `input_datetime.zc_purge_until`
+- Idle vents open: `input_boolean.zc_idle_open`
 - Setpoint-limit prompt bookkeeping: `input_datetime.zc_limit_prompt_at`,
   `zc_limit_allowed_until`, `zc_limit_denied_until`
 - `zone.home_wide` (~5 mi)
@@ -164,21 +166,23 @@ resumes. (Omitted from the per-room lists below for brevity — set it on each.)
   and is capped at 75° — so it can't bake to 78 while you're out, but still runs
   warmer than its day target to save power.
 - **Scheduled activation** (pre-cool for sleep):
-  - Active after: **20:00:00** · Active until: **07:00:00**
+  - Active after: **21:00:00** · Active until: **07:00:00**
   - Schedule requires house occupied: `input_boolean.<your_home_occupied>`
   - Start the window earlier when this is on: `input_boolean.theater_guest_mode`
     · Early-start minutes: **60** — when the theater guest room is running (extra
-    load, less airflow per room), pre-cool begins at **19:00** instead of 20:00 so
+    load, less airflow per room), pre-cool begins at **20:00** instead of 21:00 so
     the bedroom still reaches its sleep target on time.
 
-  This makes the master bedroom start pre-cooling around 8pm whenever the house
+  This makes the master bedroom start pre-cooling around 9pm whenever the house
   is occupied, on top of its occupancy behaviour (the window runs overnight to
   07:00). Inside the window the room automatically switches to the **68 °F**
   sleep/pre-cool setpoint — you do **not** need to flip Sleep mode; the toggle is
   just a manual override to pull the target down at any other time. So at, say,
-  9pm and 74° the room will already be cooling toward 68. It becomes active if
-  the room is occupied **or** it's after 8pm and someone is home. Latency is up
-  to the ~5 min room resync, hence "around" 8pm.
+  9:30pm and 74° the room will already be cooling toward 68. It becomes active if
+  the room is occupied **or** it's after 9pm and someone is home. Latency is up
+  to the ~5 min room resync, hence "around" 9pm. This also lines up with the
+  coordinator's night window (21:00–07:00), so the night limits and the master's
+  pre-cool start together.
 
 ### Server room (priority 3 — always on, cool-only)
 - Room enable toggle: `input_boolean.server_enabled`
@@ -210,6 +214,14 @@ resumes. (Omitted from the per-room lists below for brevity — set it on each.)
   > cooling cycle (the older behavior).
 - **Priority Yield:** *leave unset.* The server must never stop getting air, so it
   should not yield to the nursery (or any room).
+- **Away Circulation Purge → Last resort: open regardless while this is on:**
+  `input_boolean.zc_server_must_open` — while **cooling**, if the nursery would be
+  the only open damper, the server takes the extra cold air even below its usual
+  ride-along floor, before the theater is used. Status: `Open as a last resort so
+  one room isn't the only open vent …`. The coordinator only raises this flag
+  while cooling, so the server is never heated. **Implication:** on winter
+  afternoons when the nursery cools, the gaming room can get chilled a few degrees
+  below its normal floor.
 
 ### Theater / bonus (priority 4 — guest room + relief valve)
 The theater has two jobs: a **guest bedroom** while guest mode is on, and the
@@ -256,12 +268,26 @@ the coordinator says relief is needed.
   long server cooling cycle with every bedroom satisfied keeps the theater open
   as the only second zone all night and freezes it (a guest woke to < 62 °F).
   While the theater is held closed the server runs with only the hallway as
-  extra relief.
+  extra relief. This floor applies only while the unit is **not heating** — a
+  cold theater taking warm relief air is fine.
+- **Away Circulation Purge → Force-open heat ceiling:** **74** — while the unit is
+  **heating** and the theater is open as the relief path (e.g. the nursery
+  heating alone), it stops taking heat once it reaches 74° and re-opens at 73.5°
+  (74 minus hysteresis). Status: `Warm enough - not taking extra heat …`.
+  0 = no ceiling.
+- **Away Circulation Purge → Last resort: open regardless while this is on:**
+  `input_boolean.zc_theater_must_open` — when the nursery would otherwise be the
+  **only** open damper (cooling or heating) and no other room took the air, the
+  coordinator turns this on and the theater opens **even past its floor (71°) or
+  ceiling (74°)**. Status: `Open as a last resort so one room isn't the only open
+  vent …`. **Implication:** on a winter afternoon the theater can get chilled into
+  the mid-60s while the nursery cools, or warmed past 74° during a long nursery
+  heating run, rather than leaving the nursery as the furnace's only outlet.
 
 > **Trade-off to know:** because the guest room yields to the master, on a night
 > when the master is pre-cooling to its sleep target for a long time the theater
 > waits its turn and may reach its own target later. The master's *early start*
-> (19:00 when guest mode is on) helps the master finish sooner. If the guest's
+> (20:00 when guest mode is on) helps the master finish sooner. If the guest's
 > comfort matters more than strict ordering, drop `input_text.master_demand` from
 > the theater's yield list.
 
@@ -270,6 +296,23 @@ the coordinator says relief is needed.
 > `input_datetime.zc_purge_until` (the same helper the coordinator uses). That's
 > what lets each room open its damper during a purge so air moves through its
 > duct. Leave it unset on any room you want to exclude from purges.
+
+> **Idle vents open.** On **every** Room Zone (nursery, master, server, theater),
+> set *Away Circulation Purge → Open while the unit is idle* =
+> `input_boolean.zc_idle_open`. While no room is calling and the unit is not
+> heating or cooling, every damper relaxes **open**. Your dampers are powered to
+> close, so this stops holding them shut for nothing and lets air drift between
+> rooms. The moment the unit starts heating or cooling (a room's call, or the idle
+> band kicking in on its own) each room closes again **straight away** - it reads
+> the thermostat's `hvac_action` itself, no re-sync wait. **Implications:**
+> - Open dampers with the fan on Auto move very little air; it's not a purge.
+> - Every non-calling damper now moves twice per run (open when idle, close when
+>   the unit starts) - more motor cycles, but far less time powered.
+> - It opens even a room that's turned off (e.g. by the nursery door automation),
+>   since an open, unpowered damper with nothing blowing does no harm.
+> - A damper takes its own travel time (often 30-90 s) to close, so the first
+>   seconds of a run can reach a room that isn't calling.
+> - Rooms on *Full manual override* are left alone as before.
 
 ## 4. Create the coordinator automation
 
@@ -287,7 +330,29 @@ Create **one** automation from the **Coordinator** blueprint:
   would then count toward the minimum and make it flip open/closed).
 - **Theater relief output:** `input_boolean.zc_theater_relief` — the coordinator
   turns this on whenever the theater must open as the relief valve. The theater's
-  Room Zone opens its damper on it (its *Force open while this is on*).
+  Room Zone opens its damper on it (its *Force open while this is on*). The
+  theater may **decline** this one if it's already too cold (cooling) or too warm
+  (heating) — the status line says "the theater is asked to help (it stays shut if
+  it's already too cold)".
+- **Dampers that must never be the only one open:** `switch.damper_nursery` ·
+  **Server last-resort output:** `input_boolean.zc_server_must_open` ·
+  **Theater last-resort output:** `input_boolean.zc_theater_must_open`. When the
+  nursery's damper would be the only one open:
+  - **Cooling:** the **server** takes the extra air first, even below its ride-along
+    floor (it can use the cold; the theater can't). Only if the server still hasn't
+    opened ~90 seconds later (switched off, its automation not running…) does the
+    **theater** open past its own floor.
+  - **Heating:** the **theater** opens at once, past its 74° ceiling. The server and
+    master are never heated.
+  - A room other than the nursery running alone — e.g. the server overnight — does
+    **not** trigger either, so the theater isn't frozen by the server.
+- **Idle vents-open output:** `input_boolean.zc_idle_open` — on while nobody is
+  calling and the unit's `hvac_action` isn't heating or cooling; every Room Zone's
+  *Open while the unit is idle* points at it. While it's on, the relief logic
+  counts the room dampers as closed, and for 30 s after it turns off it holds the
+  relief flags as they were, so the theater and server don't flap while the
+  dampers settle. The status line ends with `every vent open while the unit rests`.
+  A thermostat that doesn't report `hvac_action` only gets idle-open while it's off.
 - Relief valve damper switch *(legacy)*: **leave empty.** Only for the old setup
   where the coordinator drove the theater damper itself — setting it now would
   fight the theater's own Room Zone.
@@ -296,7 +361,15 @@ Create **one** automation from the **Coordinator** blueprint:
   The **server's Cooling Ride-Along** normally provides the second zone (useful
   cooling); this theater relief only opens as a **backstop** when there still
   aren't 2 zones open (e.g. the server is already cold). Set to **1** for the
-  original behavior. Heating is unaffected.
+  original behavior.
+- Minimum open zones while heating: **2** — while heating with fewer than 2 room
+  dampers open (in practice the nursery heating alone), the theater is asked to
+  open as a second path so the furnace isn't pushing everything through one
+  small damper. The theater stops taking heat at its own heat ceiling (74°); the
+  master and server are cool-only and never open for heat. **Implications:** the
+  nursery's air is shared, so it warms somewhat more slowly and the furnace runs a
+  little longer; the theater ends up warmer than before (up to 74°). Set to **1**
+  for the old behavior (relief only when every room is closed).
 - Cooling-relief-needed output *(optional but recommended)*:
   `input_boolean.zc_cool_relief` — the coordinator turns this **on** while cooling
   with fewer than the minimum **primary** zones open. Point the server's *"Ride
@@ -463,6 +536,17 @@ temperature (e.g. cool → 65 °F) so it actually runs; the room dampers then do
 real regulation and the coordinator turns the unit off once every room is
 satisfied. The target is clamped between the floor and ceiling.
 
+**It only re-aims when needed.** Once set, the target is left alone while it
+stays more than 1° past the hallway on the running side (cooling: at least 1°
+below the hallway; heating: at least 1° above). It is rewritten only when the
+hallway catches up to within 1°, when the target is outside the allowed range
+(e.g. at 07:00 the day limits replace the night ones), or when the unit switches
+direction. Before, every small wobble of the hallway reading around a half-degree
+rewrote the setpoint, up to once a minute. The Room Zones also no longer wake up
+on setpoint or hallway-reading changes; they only wake when the thermostat
+changes **mode** or starts/stops heating or cooling (`hvac_action`). Expect far
+fewer runs in each automation's trace list and less Zigbee traffic.
+
 **Keeping manual control.** Three levels, lightest to heaviest:
 - **Setpoint only** — turn `input_boolean.zc_setpoint_manual` **on**. The
   coordinator stops touching the *setpoint* (you pick the temperature) but still
@@ -552,6 +636,22 @@ satisfied. The target is clamped between the floor and ceiling.
      **on** (closed) even though `zc_theater_relief` is still on, and the status
      reads `Too cold to take extra air …`. It re-opens once the room is back
      above the floor + hysteresis.
+   - **Heating relief.** Make the nursery call for heat on its own. The
+     coordinator's status adds `too few vents open, so the theater is asked to
+     open`, `zc_theater_relief` turns **on** and the theater opens even if it's
+     cold (`Open to ease duct pressure · 64°, closes at 74°`). Once the theater
+     reaches 74° it closes (`Warm enough - not taking extra heat …`) and re-opens
+     at 73.5°. The master and server dampers stay closed throughout.
+   - **Last resort.** Same nursery-only heating run: `zc_theater_must_open`
+     turns **on** at once, and the theater stays open even past 74° (`Open as a
+     last resort so one room isn't the only open vent …`); `zc_server_must_open`
+     stays **off**. For cooling: with the server too cold to ride along, make the
+     nursery call for cooling — `zc_server_must_open` turns **on**, the server
+     damper opens (`Open as a last resort …`) and the coordinator's note reads
+     `only one room's vent would be open, so the server takes the extra cold air`.
+     The theater stays shut. To see the theater fallback, turn the server
+     automation off first: ~90 s later the note changes to `… the server didn't
+     take the air, so the theater opens as a last resort` and the theater opens.
    - **Guest room mode.** Turn on `input_boolean.theater_guest_mode` and set the
      theater above its cool setpoint: `input_text.theater_demand` goes `cool`, the
      unit runs cool, and `switch.damper_theater` goes **off** (open) to serve it.
@@ -564,7 +664,7 @@ satisfied. The target is clamped between the floor and ceiling.
    direction. With every room satisfied/disabled, it switches off.
 7. **Sleep / pre-cool.** Turn on `input_boolean.<your_sleep_mode>`; the master
    bedroom uses the 68 °F sleep cool setpoint. The same 68 °F target applies
-   automatically inside the 20:00–07:00 window (house occupied) without touching
+   automatically inside the 21:00–07:00 window (house occupied) without touching
    the toggle — so an evening reading above 68 begins pre-cooling on its own.
    - **Comfort boost.** In the middle of the day, turn on
      `input_boolean.master_boost`: the master switches to the 68 °F target and
@@ -583,6 +683,12 @@ satisfied. The target is clamped between the floor and ceiling.
    exceeds 76, heating below 64, otherwise coasting. (In **cap** mode instead, it
    stays off until the hallway passes 76, then shows
    `Starting cooling (hallway over 76°)`.)
+   **Idle vents open** *(if set up)*: in the same state every damper switch reads
+   **off** (open), `zc_idle_open` is **on** and each room says `Unit resting - vent
+   left open`. Nudge the thermostat's band so the unit starts heating or cooling on
+   its own: within seconds every room damper switch goes **on** (closed) and
+   `zc_idle_open` turns off. Make a room call instead: the others close, the
+   caller stays open.
 10. **House mode.** Set the house-mode selector to **Away** → within ~2 min the
    unit switches to the eco preset but keeps running. Set it to **Vacation** →
    the unit turns off entirely (server room included). Set it back to **Home** →
