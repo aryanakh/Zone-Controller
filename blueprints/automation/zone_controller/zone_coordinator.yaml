@@ -1,5 +1,5 @@
 blueprint:
-  name: AryaNakh's Zone Controller - Coordinator (v0.5)
+  name: AryaNakh's Zone Controller - Coordinator (v0.7)
   author: AryaNakh
   description: >
     House-level coordinator for a ducted HVAC zoning system. Run ONE instance.
@@ -114,6 +114,66 @@ blueprint:
             entity:
               filter:
                 - domain: input_boolean
+        lone_protect_dampers:
+          name: Dampers that must never be the only one open (optional)
+          description: >
+            Optional. Damper switch(es) of a room that must never be the only open
+            path, e.g. the nursery's. When they are the only room dampers open
+            while the unit cools or heats, the coordinator uses the last-resort
+            outputs below: while COOLING the server takes the extra air first (even
+            below its ride-along floor), and the theater opens past its own floor
+            only if the server still hasn't opened ~90 s later; while HEATING the
+            theater opens past its heat ceiling (the server is never heated).
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: switch
+        server_must_open_helper:
+          name: Server last-resort output - cooling only (input_boolean, optional)
+          description: >
+            First fallback while COOLING. When the dampers above would be the only
+            ones open, the coordinator turns this ON and the server / gaming room
+            takes the extra cold air even below its usual ride-along floor - a
+            better use of it than the theater. The theater's last resort (below)
+            then only opens if the server still hasn't opened ~90 s later. Never
+            used for heating (the server is never heated). Point the server Room
+            Zone's "Last resort: open regardless while this is on" at it.
+          default: {}
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
+        theater_must_open_helper:
+          name: Theater last-resort output (input_boolean, optional)
+          description: >
+            An input_boolean the coordinator turns ON when one of the dampers above
+            would otherwise be the only open path. Point the theater Room Zone's
+            "Last resort: open regardless while this is on" at it.
+          default: {}
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
+        idle_open_helper:
+          name: Idle vents-open output (input_boolean, optional)
+          description: >
+            An input_boolean the coordinator turns ON while NO room is calling and
+            the unit is not heating or cooling (its hvac_action), e.g.
+            input_boolean.zc_idle_open. Point EVERY Room Zone's "Open while the
+            unit is idle" at it: every damper relaxes to open (dampers that are
+            powered closed stop drawing power) and air can move between rooms.
+            The moment a room calls, the flag turns off; the moment the unit
+            starts heating or cooling (even on its own idle band), each room
+            closes again without waiting for a re-sync. Relief decisions treat the
+            idle-open dampers as closed, and hold for 30 s after the flag turns off
+            so the theater / server don't flap while the dampers settle.
+          default: {}
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
         relief_damper:
           name: Relief valve damper switch (legacy, optional)
           description: >
@@ -135,8 +195,25 @@ blueprint:
             many room dampers are open - so there are always at least this many
             open airflow paths (e.g. one bedroom plus the theater). Set to 1 for
             the original behavior (relief only when every room is closed). Heating
-            is unaffected. Never heats or over-cools a bedroom - it only opens the
-            theater/bonus room.
+            has its own setting below. Never heats or over-cools a bedroom - it
+            only opens the theater/bonus room.
+          default: 2
+          selector:
+            number:
+              min: 1
+              max: 4
+              step: 1
+              mode: box
+        min_open_zones_heat:
+          name: Minimum open zones while heating
+          description: >
+            Same idea for HEATING: while the unit heats, the theater relief flag
+            turns on whenever fewer than this many room dampers are open (e.g. the
+            nursery heating alone), so the furnace isn't pushing everything through
+            one small damper. The theater stops taking heat at its own "Force-open
+            heat ceiling". Cool-only rooms (master, server) are never opened for
+            heat. Set to 1 for the original behavior (relief only when every room
+            is closed).
           default: 2
           selector:
             number:
@@ -783,12 +860,17 @@ variables:
   zone_dampers: !input zone_dampers
   relief_damper: !input relief_damper
   theater_relief_helper: !input theater_relief_helper
+  lone_protect_dampers: !input lone_protect_dampers
+  server_must_open_helper: !input server_must_open_helper
+  theater_must_open_helper: !input theater_must_open_helper
+  idle_open_helper: !input idle_open_helper
   # Legacy direct drive: only touch relief_damper when one is actually set (an
   # unset optional input is an empty dict).
   relief_damper_set: >
     {{ relief_damper is string
        or (relief_damper is not mapping and relief_damper | count > 0) }}
   min_open_zones_cool: !input min_open_zones_cool
+  min_open_zones_heat: !input min_open_zones_heat
   cool_relief_helper: !input cool_relief_helper
   relief_ride_dampers: !input relief_ride_dampers
   min_changeover: !input min_changeover
@@ -974,11 +1056,34 @@ variables:
   co_leaving: >
     {{ co_new and main_dir in ['heat', 'cool']
        and (purge_now or force_off or winner_dir != main_dir) }}
+  # --- idle vents open ---
+  # Is the unit actually delivering heat or cold right now? Uses hvac_action;
+  # a thermostat without it counts as delivering whenever it's in a heat/cool mode.
+  main_action: "{{ state_attr(main_climate, 'hvac_action') }}"
+  unit_delivering: >
+    {{ main_action in ['heating', 'cooling', 'preheating', 'defrosting', 'drying']
+       if main_action is string
+       else main_state not in ['off', 'fan_only'] }}
+  # Nobody calling and the unit resting -> every room damper relaxes open.
+  idle_open: >
+    {{ idle_open_helper is string and winner_dir == 'none' and not unit_delivering }}
+  # Just after the idle flag turns off, the room dampers are still closing, so
+  # the open counts below would be briefly too high. Hold the relief flags as
+  # they are for 30 s (a trigger re-runs us when the 30 s are up).
+  idle_flag_on: "{{ idle_open_helper is string and is_state(idle_open_helper, 'on') }}"
+  idle_off_secs: >
+    {{ (now_ts - as_timestamp((expand(idle_open_helper) | first).last_changed, 0))
+       if (idle_open_helper is string and not idle_flag_on) else 9999 }}
+  idle_settling: "{{ not idle_open and (idle_flag_on or idle_off_secs < 30) }}"
   # --- relief / theater damper ---
-  all_others_closed: "{{ zone_dampers | reject('is_state', 'off') | list | count == (zone_dampers | count) }}"
+  # While idle-open, count every room damper as closed: they are open only
+  # because nothing is running, so relief decisions stay what they'd be with the
+  # dampers held shut, and nothing flaps when the unit starts.
+  all_others_closed: >
+    {{ idle_open or zone_dampers | reject('is_state', 'off') | list | count == (zone_dampers | count) }}
   # How many room dampers are currently open (off = open). Used to keep enough
   # airflow paths open while cooling so static pressure stays reasonable.
-  open_room_count: "{{ zone_dampers | select('is_state', 'off') | list | count }}"
+  open_room_count: "{{ 0 if idle_open else zone_dampers | select('is_state', 'off') | list | count }}"
   # How many rooms are actually CALLING for cool right now (demand-based, so it
   # doesn't depend on damper feedback - a satisfied room riding along is NOT
   # counted). Relief (a ride-along room) is only "needed" while cooling with fewer
@@ -998,7 +1103,7 @@ variables:
   # NOT open, so the relief room fills in for it (day nursery-focus), and it never
   # counts the relief room itself (no flip-flop).
   primary_open_count: >
-    {{ zone_dampers | reject('in', relief_ride_list)
+    {{ 0 if idle_open else zone_dampers | reject('in', relief_ride_list)
        | select('is_state', 'off') | list | count }}
   # Relief is needed while cooling with fewer than the minimum primary zones open.
   # This makes the relief room (server) the DEFAULT relief path - the theater only
@@ -1010,11 +1115,51 @@ variables:
          else (cool_callers < min_open_zones_cool)
        ) }}
   # Pressure relief is needed when: every room is closed (any mode), OR - while
-  # cooling - fewer than the minimum zones are open (open the theater as an extra
-  # path so we never run through a single small zone).
+  # cooling or heating - fewer than that direction's minimum zones are open (open
+  # the theater as an extra path so we never run through a single small zone).
+  # Only the theater responds to this flag, and it has its own cold floor (while
+  # cooling) and heat ceiling (while heating).
   relief_needed: >
     {{ all_others_closed
-       or (main_state in ['cool', 'heat_cool'] and open_room_count < min_open_zones_cool) }}
+       or (main_state in ['cool', 'heat_cool'] and open_room_count < min_open_zones_cool)
+       or (main_state == 'heat' and open_room_count < min_open_zones_heat) }}
+  # Last resort: a protected room (e.g. the nursery) would be the ONLY open damper
+  # while the unit cools or heats. Cooling: the server takes the extra air first
+  # (even below its ride-along floor), and only if it still hasn't opened ~90 s
+  # later does the theater open past its own floor. Heating: the theater opens at
+  # once past its heat ceiling (the server and master are never heated).
+  lone_list: >
+    {{ lone_protect_dampers if (lone_protect_dampers is not mapping
+         and lone_protect_dampers is not string) else
+       ([lone_protect_dampers] if lone_protect_dampers is string else []) }}
+  open_zone_dampers: "{{ [] if idle_open else zone_dampers | select('is_state', 'off') | list }}"
+  # Only protected dampers open, counting every room damper (server included):
+  # the condition the theater's last resort reacts to.
+  lone_open: >
+    {{ lone_list | count > 0 and open_zone_dampers | count > 0
+       and open_zone_dampers | reject('in', lone_list) | list | count == 0 }}
+  # Same, but ignoring the ride-along room's own damper, so the server opening
+  # for the last resort doesn't switch its own flag off again (no flip-flop).
+  open_primary_dampers: "{{ open_zone_dampers | reject('in', relief_ride_list) | list }}"
+  lone_primary: >
+    {{ lone_list | count > 0 and open_primary_dampers | count > 0
+       and open_primary_dampers | reject('in', lone_list) | list | count == 0 }}
+  # Stage 1 (cooling only): the server takes the air.
+  server_must_open: >
+    {{ server_must_open_helper is string and main_state == 'cool'
+       and lone_primary and not force_off }}
+  # Stage 2 waits until stage 1 has had 90 s (or, without a server stage, the
+  # cooling-relief flag has been on 90 s) so the server gets the first chance.
+  grace_helper: >
+    {{ server_must_open_helper if server_must_open_helper is string
+       else (cool_relief_helper if cool_relief_helper is string else '') }}
+  grace_secs: >
+    {{ (now_ts - as_timestamp((expand(grace_helper) | first).last_changed, now_ts))
+       if (grace_helper != '' and is_state(grace_helper, 'on')) else 0 }}
+  lone_cool_grace_ok: "{{ grace_helper == '' or grace_secs >= 90 }}"
+  theater_must_open: >
+    {{ lone_open and not force_off
+       and ((main_state == 'cool' and lone_cool_grace_ok) or main_state == 'heat') }}
   # The theater opens as the relief valve exactly when relief is needed. This is
   # published to theater_relief_helper (the theater's Room Zone opens on it) and,
   # in the legacy setup only, drives relief_damper directly. Guest-room service is
@@ -1079,6 +1224,25 @@ variables:
     {{ [[ (sensed - run_offset) if winner_dir == 'cool' else (sensed + run_offset),
           sp_lo ] | max, sp_hi ] | min }}
   desired_sp: "{{ ((desired_sp_raw | float(0)) / sp_step) | round(0) * sp_step }}"
+  # Only re-aim the thermostat when it actually needs it, instead of chasing the
+  # hallway every time it moves (each rewrite is a thermostat change every room
+  # used to wake up on). Push when: the current target is unknown; it's outside
+  # the allowed range (e.g. the day limits took over from the night ones); or
+  # it's within 1 deg of the hallway on the running side, so the unit could
+  # soon think it's done (a heat target above the hallway is also caught here
+  # when switching to cooling, and vice versa).
+  sp_out_of_range: >
+    {{ cur_sp_valid and (cur_sp < sp_lo - 0.25 or cur_sp > sp_hi + 0.25) }}
+  sp_too_close: >
+    {{ cur_sp_valid and sensed_valid and (
+         (winner_dir == 'cool' and cur_sp > sensed - 1)
+         or (winner_dir == 'heat' and cur_sp < sensed + 1) ) }}
+  sp_needs_push: >
+    {{ (not cur_sp_valid) or sp_out_of_range or sp_too_close }}
+  sp_will_write: >
+    {{ sp_needs_push and ((not cur_sp_valid) or ((cur_sp - desired_sp) | abs > 0.5)) }}
+  # What the thermostat will be set to after this run (for the status line).
+  sp_shown: "{{ desired_sp if (sp_will_write or not cur_sp_valid) else cur_sp }}"
   manual_hard: "{{ setpoint_manual is string and is_state(setpoint_manual, 'on') }}"
   has_bookkeeping: "{{ last_cmd_setpoint is string and manual_until is string }}"
   last_cmd_valid: "{{ has_bookkeeping and is_number(states(last_cmd_setpoint)) }}"
@@ -1196,13 +1360,16 @@ variables:
   status_wait_note: >-
     {%- if status_wait_rooms and not co_any_waiting -%}{{ status_wait_rooms }} {{ 'wait' if status_wait_names | count > 1 else 'waits' }} its turn for {{ status_opp }}{%- endif -%}
   status_relief_note: >-
-    {%- if theater_open and winner_dir == 'cool' and not force_off -%}too few vents open, so the theater is asked to open{%- endif -%}
+    {%- if theater_must_open and winner_dir == 'cool' -%}only one room's vent would be open and the server didn't take the air, so the theater opens as a last resort
+    {%- elif theater_must_open and winner_dir == 'heat' -%}only one room's vent would be open, so the theater opens as a last resort
+    {%- elif server_must_open and winner_dir == 'cool' -%}only one room's vent would be open, so the server takes the extra cold air
+    {%- elif theater_open and winner_dir in ['cool', 'heat'] and not force_off -%}too few vents open - the theater is asked to help (it stays shut if it's already too {{ 'cold' if winner_dir == 'cool' else 'warm' }}){%- endif -%}
   # Force-run note: the thermostat target is a lever to keep the unit running
   # (it senses the hallway), not the room's target.
   status_sp: >-
     {%- if manage_setpoint and manual_hard -%}thermostat on manual
     {%- elif manage_now and grace_active -%}leaving your thermostat change alone for now
-    {%- elif manage_now -%}thermostat at {{ desired_sp | round(0) | int }}° (hallway {{ sensed | round(0) | int }}°) to keep it running
+    {%- elif manage_now -%}thermostat at {{ sp_shown | round(0) | int }}° (hallway {{ sensed | round(0) | int }}°) to keep it running
     {%- endif -%}
   # Setpoint-limit note: held at the daytime limit (asking / denied) or lifted.
   limit_wait_left: >
@@ -1213,6 +1380,8 @@ variables:
     {%- elif limit_blocked and limit_denied -%}{{ limit_room_name }} held at the {{ limit_day_value }}° daytime limit (you said no)
     {%- elif limit_blocked -%}{{ limit_room_name }} held at the {{ limit_day_value }}° daytime limit - asking, allows in {{ limit_wait_left }} min
     {%- endif -%}
+  # Idle vents open (nobody calling, unit resting).
+  status_idle_note: "{{ 'every vent open while the unit rests' if idle_open else '' }}"
   # Only mention the house mode when it matters.
   status_mode: >-
     {%- if hm_vacation -%}vacation
@@ -1227,13 +1396,24 @@ variables:
   # unchanged, so it updates only when the decision actually changes (HA tracks
   # last_changed for free - no timestamp needed in the value).
   status_msg: >-
-    {{ ([status_headline | trim] + ([status_wait_note, status_relief_note, status_sp, status_limit_note]
+    {{ ([status_headline | trim] + ([status_wait_note, status_relief_note, status_sp, status_limit_note, status_idle_note]
         + ([] if force_off else [status_mode])) | map('trim') | select | list) | join(' · ') }}
+
+# The idle helper is optional (an unset input is an empty dict), so watch it
+# through a trigger variable and a guarded template trigger: re-run 30 s after
+# it turns off, when the relief flags may update again (see idle_settling).
+trigger_variables:
+  t_idle_open: !input idle_open_helper
 
 trigger:
   - platform: state
     entity_id: !input zone_demands
     id: demands
+  - platform: template
+    value_template: "{{ t_idle_open is string and is_state(t_idle_open, 'off') }}"
+    for:
+      seconds: 31
+    id: idle_settled
   - platform: state
     entity_id: !input zone_dampers
     id: dampers
@@ -1296,6 +1476,26 @@ action:
               entity_id: !input last_run_helper
             data:
               value: "{{ main_dir }}|{{ now_ts | int }}"
+
+  # --- 0.45 Idle vents open ---------------------------------------------------
+  # Publish whether every room may relax its damper open (nobody calling, unit
+  # not heating or cooling). Written before the unit is started below, so the
+  # rooms are already closing when a call starts it. Written only on change.
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ idle_open and not idle_flag_on }}"
+        sequence:
+          - service: input_boolean.turn_on
+            target:
+              entity_id: !input idle_open_helper
+      - conditions:
+          - condition: template
+            value_template: "{{ idle_open_helper is string and not idle_open and idle_flag_on }}"
+        sequence:
+          - service: input_boolean.turn_off
+            target:
+              entity_id: !input idle_open_helper
 
   # --- 0.5 Away circulation purge --------------------------------------------
   # While the house is away and nothing is calling, periodically run the blower in
@@ -1377,18 +1577,52 @@ action:
   - choose:
       - conditions:
           - condition: template
-            value_template: "{{ theater_relief_helper is string and theater_open and not is_state(theater_relief_helper, 'on') }}"
+            value_template: "{{ theater_relief_helper is string and not idle_settling and theater_open and not is_state(theater_relief_helper, 'on') }}"
         sequence:
           - service: input_boolean.turn_on
             target:
               entity_id: !input theater_relief_helper
       - conditions:
           - condition: template
-            value_template: "{{ theater_relief_helper is string and not theater_open and is_state(theater_relief_helper, 'on') }}"
+            value_template: "{{ theater_relief_helper is string and not idle_settling and not theater_open and is_state(theater_relief_helper, 'on') }}"
         sequence:
           - service: input_boolean.turn_off
             target:
               entity_id: !input theater_relief_helper
+  # Server last-resort flag (cooling only): the server takes the extra cold air
+  # before the theater is used. Written only on change.
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ server_must_open_helper is string and not idle_settling and server_must_open and not is_state(server_must_open_helper, 'on') }}"
+        sequence:
+          - service: input_boolean.turn_on
+            target:
+              entity_id: !input server_must_open_helper
+      - conditions:
+          - condition: template
+            value_template: "{{ server_must_open_helper is string and not idle_settling and not server_must_open and is_state(server_must_open_helper, 'on') }}"
+        sequence:
+          - service: input_boolean.turn_off
+            target:
+              entity_id: !input server_must_open_helper
+  # Last-resort flag: a protected room would be the only open damper -> the
+  # theater opens regardless of its floor / ceiling. Written only on change.
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ theater_must_open_helper is string and not idle_settling and theater_must_open and not is_state(theater_must_open_helper, 'on') }}"
+        sequence:
+          - service: input_boolean.turn_on
+            target:
+              entity_id: !input theater_must_open_helper
+      - conditions:
+          - condition: template
+            value_template: "{{ theater_must_open_helper is string and not idle_settling and not theater_must_open and is_state(theater_must_open_helper, 'on') }}"
+        sequence:
+          - service: input_boolean.turn_off
+            target:
+              entity_id: !input theater_must_open_helper
   # Legacy setup only (no theater Room Zone): drive the relief damper directly.
   - choose:
       - conditions:
@@ -1581,10 +1815,11 @@ action:
           - condition: template
             value_template: "{{ grace_active }}"
         sequence: []
-      # Manage: if the current target isn't already the forcing value, set it.
+      # Manage: re-aim only when the current target needs it (see sp_needs_push)
+      # and differs from the forcing value - not on every hallway change.
       - conditions:
           - condition: template
-            value_template: "{{ (not cur_sp_valid) or ((cur_sp - desired_sp) | abs > 0.5) }}"
+            value_template: "{{ sp_will_write }}"
         sequence:
           - service: climate.set_temperature
             target:
@@ -1638,14 +1873,14 @@ action:
   - choose:
       - conditions:
           - condition: template
-            value_template: "{{ cool_relief_helper is string and cool_relief_needed and not is_state(cool_relief_helper, 'on') }}"
+            value_template: "{{ cool_relief_helper is string and not idle_settling and cool_relief_needed and not is_state(cool_relief_helper, 'on') }}"
         sequence:
           - service: input_boolean.turn_on
             target:
               entity_id: !input cool_relief_helper
       - conditions:
           - condition: template
-            value_template: "{{ cool_relief_helper is string and not cool_relief_needed and is_state(cool_relief_helper, 'on') }}"
+            value_template: "{{ cool_relief_helper is string and not idle_settling and not cool_relief_needed and is_state(cool_relief_helper, 'on') }}"
         sequence:
           - service: input_boolean.turn_off
             target:

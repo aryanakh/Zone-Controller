@@ -121,7 +121,10 @@ Runs once for the whole house. It:
   runs the blower in fan-only for a few minutes with every damper open while the
   house is away, so air moves through all the ducts to discourage stagnant-air
   mold / condensation; it yields the unit instantly when a room calls or you
-  return.
+  return;
+- optionally **opens every damper while idle** — when no room is calling and the
+  unit isn't heating or cooling, all dampers relax open (unpowered), and each
+  closes again the moment the unit starts.
 
 ### 3. Helper package — `packages/zone_controller.yaml`
 Creates the supporting entities: per-room setpoints including the theater's
@@ -144,7 +147,7 @@ entities come from.
 | Priority | Room | Damper(s) | Mode | Setpoints | Enable toggle |
 |:--:|------|:--:|------|-----------|:--:|
 | 1 | Nursery | 1 | standard, tight band | Heat < 68 °F, Cool > 71 °F | ✅ |
-| 2 | Master bedroom | 2 | occupancy, cool-only | Cool > 75 °F day / **> 68 °F sleep** · pre-cools from ~8pm when home | ✅ |
+| 2 | Master bedroom | 2 | occupancy, cool-only | Cool > 74 °F day / **> 68 °F sleep** · pre-cools from ~9pm when home | ✅ |
 | 3 | Server room | 1 | always-on, cool-only | Cool > 80 °F | ✅ |
 | 4 | Theater / bonus | 1 | guest room (guest mode) + relief valve | Cool > 74 °F day / **> 69 °F sleep** · pre-cools from ~8pm in guest mode | ✅ (guest mode) |
 | — | Hallway | 0 | always open | — | — |
@@ -241,7 +244,7 @@ Full step-by-step field values and a verification checklist are in
   never takes priority away from the nursery.
 - **Scheduled activation** — a room can pre-cool on a daily window when the
   house is occupied; the window itself applies the colder night setpoint, so the
-  master bedroom actively cools toward 68 °F from around 8pm for a cold bed.
+  master bedroom actively cools toward 68 °F from around 9pm for a cold bed.
 - **Home/away + proximity** — conditioning is reduced when the house is empty,
   resuming when someone comes within ~5 mi.
 - **House mode selector** — an optional `input_select` overrides home/away:
@@ -276,7 +279,12 @@ Full step-by-step field values and a verification checklist are in
   the useful second zone, but **only when it's actually needed** — while enough
   higher-priority rooms are already calling, it stays closed so the full airflow
   goes to them until one reaches temperature; the theater damper is the automatic
-  last-resort backstop.
+  last-resort backstop. While **heating** with too few dampers open (the nursery
+  heating alone), the theater opens as the second path too, up to its 74 °F heat
+  ceiling; cool-only rooms are never opened for heat. As a last resort the
+  nursery is never left as the only open damper: while cooling the server takes
+  the extra air first (even below its usual floor), and the theater only if the
+  server can't; while heating the theater opens even past its ceiling.
 - **Day-only yield** *(optional)* — a room can be told to yield to a
   higher-priority room only during the day. At night it keeps its damper open and
   serves as the cooling-relief zone instead — e.g. the master focuses air on the
