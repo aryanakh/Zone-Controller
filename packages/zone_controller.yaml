@@ -54,7 +54,7 @@ input_number:
     step: 0.5
     unit_of_measurement: "°F"
     icon: mdi:fire
-    initial: 68.5
+    initial: 69
 
   nursery_cool_sp:
     name: Nursery cool setpoint
@@ -63,7 +63,7 @@ input_number:
     step: 0.5
     unit_of_measurement: "°F"
     icon: mdi:snowflake
-    initial: 70
+    initial: 71
 
   server_cool_sp:
     name: Server room cool setpoint
@@ -248,7 +248,7 @@ input_text:
   theater_demand:
     name: Theater demand
     initial: none
-    icon: mdi:bed-king
+    icon: mdi:bed
 
   # Per-room plain-English status (why each room is / isn't calling). Diagnostic.
   nursery_status:
